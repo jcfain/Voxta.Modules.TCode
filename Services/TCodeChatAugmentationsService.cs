@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Voxta.Abstractions.Registration;
 using Voxta.Abstractions.Services;
 using Voxta.Abstractions.Services.ChatAugmentations;
+using Voxta.Model.Shared;
 using Voxta.Modules.TCode.ChatAugmentations;
 using Voxta.Modules.TCode.Services;
 
@@ -12,6 +13,7 @@ namespace Voxta.Modules.TCode.Services;
 /// </summary>
 public class TCodeChatAugmentationsService(
     ILogger<TCodeChatAugmentationsService> logger,
+    ILoggerFactory loggerFactory,
     TCodeService tCodeService
 ) : ServiceBase(logger), IToolsChatAugmentationsService
 {
@@ -60,7 +62,7 @@ public class TCodeChatAugmentationsService(
                         new TCodeChatAugmentationInstance(
                             session,
                             tCodeService,
-                            logger
+                            loggerFactory.CreateLogger<TCodeChatAugmentationInstance>()
                         )
                     );
                 },

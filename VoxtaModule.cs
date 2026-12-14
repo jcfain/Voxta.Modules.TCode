@@ -1,4 +1,5 @@
-﻿using Voxta.Abstractions.Modules;
+﻿using Microsoft.Extensions.DependencyInjection;
+using Voxta.Abstractions.Modules;
 using Voxta.Abstractions.Registration;
 using Voxta.Modules.TCode.Configuration;
 using Voxta.Modules.TCode.Services;

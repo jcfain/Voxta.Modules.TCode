@@ -84,7 +84,8 @@ public class TCodeActionInferenceAugmentation(
                     $"Connected to TCode device via {tCodeService.GetSelectedDevice().ConnectionType}.",
                     cancellationToken: cancellationToken
                 );
-                await UpdateContextAsync();
+                // TODO: push an updated ClientUpdateContextMessage if/when the session API
+                // exposes a context-update method; RegisterChatContext() covers activation-time state.
                 await session.TriggerReplyAsync(cancellationToken);
                 return true;
                 
@@ -94,7 +95,6 @@ public class TCodeActionInferenceAugmentation(
                     "Disconnected from TCode device.",
                     cancellationToken: cancellationToken
                 );
-                await UpdateContextAsync();
                 await session.TriggerReplyAsync(cancellationToken);
                 return true;
                 
@@ -113,39 +113,10 @@ public class TCodeActionInferenceAugmentation(
     }
     
     /// <summary>
-    /// Update the context after connection state changes
-    /// </summary>
-    private async Task UpdateContextAsync()
-    {
-        var isConnected = tCodeService.IsConnected();
-        var selectedDevice = tCodeService.GetSelectedDevice();
-        var status = isConnected ? "connected" : "disconnected";
-        
-        var actions = GetConnectedStatusActions(isConnected, selectedDevice);
-        
-        var contextMessage = new ClientUpdateContextMessage
-        {
-            ContextKey = TCodeConstants.ContextKey,
-            SessionId = session.SessionId,
-            Contexts = 
-            [
-                new() 
-                { 
-                    Name = status, 
-                    Text = $"{{{{ user }}}}'s TCode device ({selectedDevice.Name}) is {status}." 
-                }
-            ],
-            Actions = actions
-        };
-        
-        await session.SendContextAsync(contextMessage);
-    }
-    
-    /// <summary>
     /// Get available actions based on connection status
     /// This mirrors the Provider App's GetConnectedStatusActions method
     /// </summary>
-    private List<ScenarioActionDefinition> GetConnectedStatusActions(bool connected, Models.UserDevice device)
+    private ScenarioActionDefinition[] GetConnectedStatusActions(bool connected, Models.UserDevice device)
     {
         var actions = new List<ScenarioActionDefinition>();
         
@@ -239,14 +210,14 @@ public class TCodeActionInferenceAugmentation(
             ]);
         }
         
-        return actions;
+        return [.. actions];
     }
     
     /// <summary>
     /// Build channel arguments for the stroke action
     /// Dynamically includes all enabled channels based on device type
     /// </summary>
-    private List<FunctionArgumentDefinition> BuildChannelArguments()
+    private FunctionArgumentDefinition[] BuildChannelArguments()
     {
         var arguments = new List<FunctionArgumentDefinition>();
         var device = tCodeService.GetSelectedDevice();
@@ -299,7 +270,7 @@ public class TCodeActionInferenceAugmentation(
             });
         }
         
-        return arguments;
+        return [.. arguments];
     }
     
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;

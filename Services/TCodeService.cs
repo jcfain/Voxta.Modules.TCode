@@ -135,14 +135,14 @@ public class TCodeService
                     continue;
                 }
                 
-                if (!int.TryParse(positionSwitchString, out int position))
+                if (!int.TryParse(positionSwitchString, out int switchPosition))
                 {
                     StopChannel(ref channel);
                     continue;
                 }
                 
-                position = Math.Clamp(position, channel.PositionPercentage?.Item1 ?? 0, channel.PositionPercentage?.Item2 ?? 100);
-                _connectionHandler.SendTCode(GetTCode(channelKV.Key, MathExtension.Map(position, 
+                switchPosition = Math.Clamp(switchPosition, channel.PositionPercentage?.Item1 ?? 0, channel.PositionPercentage?.Item2 ?? 100);
+                _connectionHandler.SendTCode(GetTCode(channelKV.Key, MathExtension.Map(switchPosition, 
                     channel.PositionPercentage?.Item1 ?? 0, 
                     channel.PositionPercentage?.Item2 ?? 100, 
                     channel.Min, 

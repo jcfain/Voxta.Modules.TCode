@@ -8,6 +8,8 @@
         <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
         <AssemblyVersion>1.0.0.0</AssemblyVersion>
         <AssemblyFileVersion>1.0.0.0</AssemblyFileVersion>
+        <!-- CS9113: unread primary constructor parameters (session in augmentation instances). -->
+        <NoWarn>$(NoWarn);CS9113</NoWarn>
     </PropertyGroup>
 
     <ItemGroup>

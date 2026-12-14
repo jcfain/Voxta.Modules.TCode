@@ -150,8 +150,8 @@ public sealed class TCodeChatAugmentationInstance(
             // Switch channels only have position
             if(channel.IsSwitch)
             {
-                if (args.TryGetProperty(channel.PositionName, out var positionProp))
-                    strokeArgs[channel.PositionName] = positionProp.ToString();
+                if (args.TryGetProperty(channel.PositionName, out var switchPosProp))
+                    strokeArgs[channel.PositionName] = switchPosProp.ToString();
                 continue;
             }
 
