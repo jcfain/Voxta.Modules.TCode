@@ -36,6 +36,10 @@ public class TCodeService
             StrokeEnabled = true
         };
         
+        _device = new Device(_selectedDevice.DeviceType);
+        _connectionHandler.ConnectedStateChange += OnConnectionChange;
+    }
+
     /// <summary>
     /// Initialize the service with settings
     /// </summary>

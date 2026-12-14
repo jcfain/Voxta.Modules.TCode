@@ -1,8 +1,3 @@
-### Step 2: Create Chat Augmentation Instance
-
-Create `/home/jay/git/Voxta.Modules.TCode/ChatAugmentations/TCodeChatAugmentationInstance.cs`:
-
-```csharp
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Voxta.Abstractions.Chats.Sessions;
@@ -129,7 +124,7 @@ public sealed class TCodeChatAugmentationInstance(
         var strokeArgs = new Dictionary<string, string>();
         
         // Get the device to know which channels are enabled
-        var device = _tCodeService.GetSelectedDevice();
+        var device = tCodeService.GetSelectedDevice();
         var deviceModel = new Models.Device(device.DeviceType);
         
         // Parse all channel arguments dynamically
@@ -158,7 +153,7 @@ public sealed class TCodeChatAugmentationInstance(
                 strokeArgs[channel.SpeedName] = speedProp.ToString();
         }
 
-        _tCodeService.HandleStroke(strokeArgs);
+        tCodeService.HandleStroke(strokeArgs);
         
         return new ChatToolCallResult("Device stroke action executed.");
     }
