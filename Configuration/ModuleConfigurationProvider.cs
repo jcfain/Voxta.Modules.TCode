@@ -37,12 +37,12 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
         DefaultValue = "[]",
     };
 
-    public static readonly FormIntegerField AutoReplyDelay = new()
+    public static readonly FormTextField AutoReplyDelay = new()
     {
         Name = nameof(TCodeModuleSettings.AutoReplyDelay),
         Label = "Auto-Reply Delay (ms)",
         Text = "Delay in milliseconds before auto-reply (-1 to disable)",
-        DefaultValue = -1,
+        DefaultValue = "-1",
     };
 
     /// <summary>

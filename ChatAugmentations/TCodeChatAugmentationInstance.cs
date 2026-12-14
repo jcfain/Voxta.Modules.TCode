@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Voxta.Abstractions.Chats.Sessions;
+using Voxta.Abstractions.Services.Agents;
 using Voxta.Abstractions.Services.ChatAugmentations;
 using Voxta.Model.Shared;
 using Voxta.Modules.TCode.Services;
@@ -27,6 +28,18 @@ public sealed class TCodeChatAugmentationInstance(
     {
         return ValueTask.FromResult<IReadOnlyList<ChatTool>>(
         [
+            new ChatTool(
+                TCodeConstants.StrokeToolName,
+                "Move the TCode device. Provide range/position/speed percentages for each enabled channel.",
+                ChatToolSchema.FromArguments(BuildChannelArguments()),
+                TCodeConstants.ContextKey
+            )
+            {
+                AugmentationKey = TCodeConstants.AugmentationKey,
+                Permission = ToolPermissionClass.Act,
+                Display = ToolDisplayMode.Pill,
+            },
+
             new ChatTool(
                 TCodeConstants.StopToolName,
                 "Stop all TCode device movement immediately.",
@@ -156,6 +169,76 @@ public sealed class TCodeChatAugmentationInstance(
         tCodeService.HandleStroke(strokeArgs);
         
         return new ChatToolCallResult("Device stroke action executed.");
+    }
+
+    /// <summary>
+    /// Build the stroke tool's argument schema dynamically from the selected device's channels.
+    /// Emits Range/Position/Speed for non-switch channels and Position only for switch channels,
+    /// using the exact same key names that <see cref="TCodeService.HandleStroke"/> looks up.
+    /// </summary>
+    private FunctionArgumentDefinition[] BuildChannelArguments()
+    {
+        var arguments = new List<FunctionArgumentDefinition>();
+
+        try
+        {
+            var device = tCodeService.GetSelectedDevice();
+            if (device == null)
+                return [];
+
+            var deviceModel = new Models.Device(device.DeviceType);
+
+            foreach (var channelKV in deviceModel.ChannelsMap)
+            {
+                var channel = channelKV.Value;
+                if (!channel.Enabled)
+                    continue;
+
+                // Switch channels only have position
+                if (channel.IsSwitch)
+                {
+                    arguments.Add(new FunctionArgumentDefinition
+                    {
+                        Name = channel.PositionName,
+                        Description = $"{channel.PositionDescription} (0-100).",
+                        Type = FunctionArgumentType.Integer,
+                        Required = false,
+                    });
+                    continue;
+                }
+
+                // Regular channels have range, position, and speed
+                arguments.Add(new FunctionArgumentDefinition
+                {
+                    Name = channel.RangeName,
+                    Description = $"{channel.RangeDescription} (0-100).",
+                    Type = FunctionArgumentType.Integer,
+                    Required = false,
+                });
+
+                arguments.Add(new FunctionArgumentDefinition
+                {
+                    Name = channel.PositionName,
+                    Description = $"{channel.PositionDescription} (0-100).",
+                    Type = FunctionArgumentType.Integer,
+                    Required = false,
+                });
+
+                arguments.Add(new FunctionArgumentDefinition
+                {
+                    Name = channel.SpeedName,
+                    Description = $"{channel.SpeedDescription} (0-100).",
+                    Type = FunctionArgumentType.Integer,
+                    Required = false,
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Could not build dynamic channel arguments; using empty schema.");
+        }
+
+        return [.. arguments];
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
