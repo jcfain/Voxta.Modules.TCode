@@ -1,0 +1,118 @@
+using System.ComponentModel.DataAnnotations;
+
+namespace Voxta.Modules.TCode.Models;
+
+/// <summary>
+/// Module configuration settings for TCode devices
+/// </summary>
+public class TCodeModuleSettings
+{
+    /// <summary>
+    /// The name of the currently selected device
+    /// </summary>
+    [Required]
+    public string SelectedDevice { get; set; } = string.Empty;
+
+    /// <summary>
+    /// List of configured devices
+    /// </summary>
+    [Required]
+    public List<UserDevice> Devices { get; set; } = new();
+
+    /// <summary>
+    /// Auto-reply delay in milliseconds (-1 to disable)
+    /// </summary>
+    public int AutoReplyDelay { get; set; } = -1;
+}
+
+/// <summary>
+/// Configuration for a single TCode device
+/// </summary>
+public class UserDevice
+{
+    [Required]
+    public string Name { get; set; } = string.Empty;
+
+    [Required]
+    public ConnectionType ConnectionType { get; set; }
+
+    [Required]
+    public string SerialPort { get; set; } = string.Empty;
+
+    [Required]
+    public string NetworkAddress { get; set; } = string.Empty;
+
+    [Required]
+    public int NetworkPort { get; set; }
+
+    [Required]
+    public DeviceType DeviceType { get; set; }
+
+    // Stroke settings
+    [Required]
+    public bool StrokeEnabled { get; set; } = true;
+    [Required]
+    public int StrokeMin { get; set; } = 0;
+    [Required]
+    public int StrokeMax { get; set; } = 9999;
+
+    // Surge settings
+    [Required]
+    public bool SurgeEnabled { get; set; }
+    [Required]
+    public int SurgeMin { get; set; } = 0;
+    [Required]
+    public int SurgeMax { get; set; } = 9999;
+
+    // Sway settings
+    [Required]
+    public bool SwayEnabled { get; set; }
+    [Required]
+    public int SwayMin { get; set; } = 0;
+    [Required]
+    public int SwayMax { get; set; } = 9999;
+
+    // Twist settings
+    [Required]
+    public bool TwistEnabled { get; set; }
+    [Required]
+    public int TwistMin { get; set; } = 0;
+    [Required]
+    public int TwistMax { get; set; } = 9999;
+
+    // Roll settings
+    [Required]
+    public bool RollEnabled { get; set; }
+    [Required]
+    public int RollMin { get; set; } = 0;
+    [Required]
+    public int RollMax { get; set; } = 9999;
+
+    // Pitch settings
+    [Required]
+    public bool PitchEnabled { get; set; }
+    [Required]
+    public int PitchMin { get; set; } = 0;
+    [Required]
+    public int PitchMax { get; set; } = 9999;
+
+    // Suck settings
+    [Required]
+    public bool SuckEnabled { get; set; }
+
+    // Lube settings
+    [Required]
+    public bool LubeEnabled { get; set; }
+
+    // Vibe settings
+    [Required]
+    public bool Vibe1Enabled { get; set; }
+    [Required]
+    public bool Vibe2Enabled { get; set; }
+
+    // Timing settings
+    [Required]
+    public int MaxInterval { get; set; } = 1000;
+    [Required]
+    public int MinInterval { get; set; } = 100;
+}

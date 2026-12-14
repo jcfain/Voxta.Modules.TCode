@@ -1,0 +1,8 @@
+{
+  "id": "Voxta.Modules.TCode",
+  "version": "1.0.0",
+  "author": "Jay",
+  "voxta": ">=1.13.0",
+  "label": "TCode Device Control",
+  "description": "Controls TCode compatible devices for physical interaction via Serial, UDP, or WebSocket"
+}

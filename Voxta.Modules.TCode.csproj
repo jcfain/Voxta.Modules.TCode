@@ -1,0 +1,27 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <!-- Dependencies next to the DLL, so Voxta can load the build folder as a dev folder. -->
+        <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+        <AssemblyVersion>1.0.0.0</AssemblyVersion>
+        <AssemblyFileVersion>1.0.0.0</AssemblyFileVersion>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <!-- ExcludeAssets="runtime": Voxta provides Voxta.* assemblies at runtime. -->
+        <PackageReference Include="Voxta.Sdk.Modules" Version="1.13.0" ExcludeAssets="runtime" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="System.IO.Ports" Version="8.0.0" />
+    </ItemGroup>
+
+    <!-- The module logo is loaded from the assembly at runtime, so it must be embedded. -->
+    <!-- <ItemGroup>
+        <EmbeddedResource Include="Assets\tcode-logo.svg" />
+    </ItemGroup> -->
+
+</Project>
