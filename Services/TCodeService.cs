@@ -12,7 +12,7 @@ public class TCodeService
 {
     private readonly ILogger<TCodeService> _logger;
     private readonly ConnectionHandler _connectionHandler;
-    private readonly Device _device;
+    private Device _device;
     private TCodeModuleSettings _settings;
     private UserDevice _selectedDevice;
     private Task? _updateTCodeTask;
@@ -22,20 +22,10 @@ public class TCodeService
     {
         _logger = logger;
         _connectionHandler = new ConnectionHandler(logger);
-        
-        // Initialize with default settings
+
+        // Placeholder until Initialize binds the real settings.
         _settings = new TCodeModuleSettings();
-        _selectedDevice = new UserDevice
-        {
-            Name = "Default",
-            DeviceType = DeviceType.SSR2,
-            ConnectionType = ConnectionType.Serial,
-            SerialPort = "/dev/ttyUSB0",
-            StrokeMin = 0,
-            StrokeMax = 9999,
-            StrokeEnabled = true
-        };
-        
+        _selectedDevice = _settings.Device;
         _device = new Device(_selectedDevice.DeviceType);
         _connectionHandler.ConnectedStateChange += OnConnectionChange;
     }
@@ -46,23 +36,23 @@ public class TCodeService
     public void Initialize(TCodeModuleSettings settings)
     {
         _settings = settings;
-        
-        var selected = GetUserDevice(settings.SelectedDevice);
-        if (selected == null)
-        {
-            _logger.LogError("No device found with name '{DeviceName}'", settings.SelectedDevice);
-            return;
-        }
-        
-        _selectedDevice = selected;
+        _selectedDevice = settings.Device;
+
+        // The channel map depends on the device type, so rebuild it.
+        _device = new Device(_selectedDevice.DeviceType);
+
         InitSettings(_device, _selectedDevice);
         _connectionHandler.Init(_selectedDevice.ConnectionType);
         _isInitialized = true;
-        
-        // Start the update loop
-        _updateTCodeTask = UpdateTCode();
-        
-        _logger.LogInformation("TCode service initialized with device: {DeviceName}", _selectedDevice.Name);
+
+        // Start the update loop once.
+        _updateTCodeTask ??= UpdateTCode();
+
+        // Auto-connect so a configured device works without any tool call.
+        _ = Connect();
+
+        _logger.LogInformation("TCode service initialized with device: {DeviceName} ({DeviceType})",
+            _selectedDevice.Name, _selectedDevice.DeviceType);
     }
 
     /// <summary>
@@ -87,30 +77,6 @@ public class TCodeService
     public async Task Disconnect()
     {
         await _connectionHandler.Disconnect();
-    }
-
-    /// <summary>
-    /// Change the active device connection
-    /// </summary>
-    public async Task ChangeConnection(string name)
-    {
-        bool isConnected = _connectionHandler.IsConnected();
-        if (_selectedDevice.Name == name && isConnected)
-            return;
-            
-        if (isConnected)
-            await Disconnect();
-            
-        var selectedDevice = GetUserDevice(name);
-        if (selectedDevice == null)
-        {
-            _logger.LogError("Device not found: {DeviceName}", name);
-            return;
-        }
-        
-        _selectedDevice = selectedDevice;
-        InitSettings(_device, _selectedDevice);
-        await Connect();
     }
 
     /// <summary>
@@ -223,25 +189,9 @@ public class TCodeService
     /// </summary>
     public UserDevice GetSelectedDevice() => _selectedDevice;
 
-    /// <summary>
-    /// Get all configured devices
-    /// </summary>
-    public List<UserDevice> GetDevices() => _settings.Devices;
-
     private void OnConnectionChange(object? sender, ConnectionEventArgs e)
     {
         _logger.LogInformation("Connection for {Type} changed to: {State}", e.Type, e.State);
-    }
-
-    private UserDevice? GetUserDevice(string name)
-    {
-        if (_settings.Devices.Count == 0)
-        {
-            _logger.LogError("No devices configured");
-            return null;
-        }
-        
-        return _settings.Devices.FirstOrDefault(d => d.Name == name);
     }
 
     private void InitSettings(Device device, UserDevice userDevice)

@@ -3,21 +3,27 @@ using System.ComponentModel.DataAnnotations;
 namespace Voxta.Modules.TCode.Models;
 
 /// <summary>
-/// Module configuration settings for TCode devices
+/// Module configuration settings for TCode devices.
+/// Flat, single-device configuration rendered by the module settings form.
 /// </summary>
 public class TCodeModuleSettings
 {
     /// <summary>
-    /// The name of the currently selected device
+    /// The configured device: type, connection and per-channel settings.
     /// </summary>
-    [Required]
-    public string SelectedDevice { get; set; } = string.Empty;
-
-    /// <summary>
-    /// List of configured devices
-    /// </summary>
-    [Required]
-    public List<UserDevice> Devices { get; set; } = new();
+    public UserDevice Device { get; set; } = new()
+    {
+        Name = "Default",
+        DeviceType = DeviceType.SSR2,
+        ConnectionType = ConnectionType.Serial,
+        SerialPort = "/dev/ttyUSB0",
+        NetworkAddress = "tcode.local",
+        NetworkPort = 80,
+        StrokeEnabled = true,
+        StrokeMin = 0,
+        StrokeMax = 9999,
+        TwistEnabled = true,
+    };
 
     /// <summary>
     /// Auto-reply delay in milliseconds (-1 to disable)

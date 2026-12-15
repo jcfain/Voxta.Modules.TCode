@@ -4,6 +4,7 @@ using Voxta.Abstractions.Services;
 using Voxta.Abstractions.Services.ChatAugmentations;
 using Voxta.Model.Shared;
 using Voxta.Modules.TCode.ChatAugmentations;
+using Voxta.Modules.TCode.Configuration;
 using Voxta.Modules.TCode.Services;
 
 namespace Voxta.Modules.TCode.Services;
@@ -17,6 +18,17 @@ public class TCodeChatAugmentationsService(
     TCodeService tCodeService
 ) : ServiceBase(logger), IToolsChatAugmentationsService
 {
+    /// <summary>
+    /// Bind the device service to the module settings once, with the settings available.
+    /// </summary>
+    protected override async Task InitializeAsync(CancellationToken cancellationToken)
+    {
+        await base.InitializeAsync(cancellationToken);
+
+        var settings = ModuleConfigurationProvider.ToSettings(ModuleConfiguration);
+        tCodeService.Initialize(settings);
+    }
+
     /// <summary>
     /// Plan which augmentations to enable for a chat
     /// </summary>

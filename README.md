@@ -40,42 +40,29 @@ dotnet publish -c Release -p:VoxtaModulePack=dist
 
 ## Configuration
 
-After installation, configure the module in Voxta settings:
+The module settings page is rendered by Voxta from the form fields declared in
+`Configuration/ModuleConfigurationProvider.cs`. It contains:
 
-1. **Selected Device**: Name of the device to use
-2. **Devices Configuration**: JSON array of device configurations
-3. **Auto-Reply Delay**: Milliseconds before auto-reply (-1 to disable)
+1. **Device** — a dropdown of the supported device models (SSR1, SSR2, OSR2, OSR6, TVIBE).
+2. **Connection** — a dropdown (Serial / UDP / WebSocket):
+   - **Serial port** — e.g. `/dev/ttyUSB0` on Linux, `COM3` on Windows (greyed out unless Serial is picked).
+   - **Network address** / **Network port** — used for UDP and WebSocket (greyed out while Serial is picked).
+3. **Channels** — generated dynamically from the selected device type:
+   - a toggle per channel (stroke, surge, sway, twist, roll, pitch, suction, lube, vibrators), and
+   - min/max range sliders for the motion channels, setting the physical limits each channel may travel.
+   Changing the device type and saving re-renders this section with that device's channels.
+4. **Behavior** — auto-reply delay, and the slowest/fastest step intervals used to map speed to device timing.
 
-### Device Configuration Example
+Every field is listed in `FieldsRequiringReload`, so changing any of them re-initializes the device
+service (and reconnects) automatically. Sensible defaults are seeded (SSR2 over `/dev/ttyUSB0`,
+stroke + twist enabled), so a fresh install works without editing anything.
 
-```json
-[
-  {
-    "Name": "My Device",
-    "ConnectionType": "Serial",
-    "SerialPort": "/dev/ttyUSB0",
-    "NetworkAddress": "",
-    "NetworkPort": 0,
-    "DeviceType": "SSR2",
-    "StrokeEnabled": true,
-    "StrokeMin": 0,
-    "StrokeMax": 9999,
-    "SurgeEnabled": false,
-    "SwayEnabled": false,
-    "TwistEnabled": true,
-    "TwistMin": 0,
-    "TwistMax": 9999,
-    "RollEnabled": false,
-    "PitchEnabled": false,
-    "SuckEnabled": false,
-    "LubeEnabled": false,
-    "Vibe1Enabled": true,
-    "Vibe2Enabled": false,
-    "MaxInterval": 1000,
-    "MinInterval": 100
-  }
-]
-```
+### How settings reach the device
+
+`ModuleConfigurationProvider.ToSettings(ISettingsSource)` converts the stored form values into the
+typed `TCodeModuleSettings` record. `TCodeChatAugmentationsService.InitializeAsync` calls it and
+binds the result to `TCodeService`, which builds the device channel map, applies the per-channel
+limits, and auto-connects.
 
 ## Connection Types
 
