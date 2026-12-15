@@ -45,8 +45,29 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
     ];
 
     /// <summary>
+    /// Capability names are namespaced so they never collide with other modules'
+    /// forms. A device choice grants one capability per channel the device
+    /// physically has; every channel field requires its own capability, so the
+    /// client shows or hides the channel's controls live as the device selection
+    /// changes - no save and reopen needed.
+    /// </summary>
+    private static string CapabilityFor(string prop) => "tcode." + prop.ToLowerInvariant();
+
+    /// <summary>ChannelID to settings property name, for mapping a device's channels to capabilities.</summary>
+    private static readonly Dictionary<ChannelID, string> ChannelPropById =
+        ChannelSpecs.ToDictionary(spec => spec.Id, spec => spec.Prop);
+
+    /// <summary>The capabilities a device type grants: one per channel it physically has.</summary>
+    private static FormCapability[] CapabilitiesFor(DeviceType type) =>
+        new Device(type).ChannelsMap.Keys
+            .Where(ChannelPropById.ContainsKey)
+            .Select(id => new FormCapability { Name = CapabilityFor(ChannelPropById[id]) })
+            .ToArray();
+
+    /// <summary>
     /// All channel fields (the union across device types), keyed by field name.
-    /// The form only shows the ones the selected device actually has.
+    /// The form always contains every one of them; the client hides the channels
+    /// the selected device does not have via their capability requirements.
     /// </summary>
     private static readonly Dictionary<string, FormField> ChannelFields = BuildChannelFields();
 
@@ -58,6 +79,8 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
         {
             var enabledName = prop + "Enabled";
             var lower = label.ToLowerInvariant();
+            // Hidden unless the selected device physically has this channel.
+            var capability = new[] { CapabilityFor(prop) };
 
             var enabled = new FormBooleanField
             {
@@ -67,7 +90,7 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
                     ? $"Enable the {lower} channel and set how far it can travel."
                     : $"Enable the {lower} channel.",
                 DefaultValue = enabledByDefault,
-            };
+            }.HiddenUnless(capability);
 
             if (hasRange)
             {
@@ -82,7 +105,7 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
                     DefaultValue = ChannelDefault.TCodeMin,
                     Min = ChannelDefault.TCodeMin,
                     Max = ChannelDefault.TCodeMax,
-                };
+                }.HiddenUnless(capability);
 
                 fields[prop + "Max"] = new FormIntSliderField()
                 {
@@ -92,7 +115,7 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
                     DefaultValue = ChannelDefault.TCodeMax,
                     Min = ChannelDefault.TCodeMin,
                     Max = ChannelDefault.TCodeMax,
-                };
+                }.HiddenUnless(capability);
             }
 
             fields[enabledName] = enabled;
@@ -141,13 +164,15 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
         Label = "Device",
         Text = "The TCode device model to control.",
         DefaultValue = nameof(DeviceType.SSR2),
+        // Each choice grants the capabilities of the channels its device has,
+        // so the channel fields below appear live when it is picked.
         Choices =
         [
-            new FormChoice(nameof(DeviceType.SSR1)),
-            new FormChoice(nameof(DeviceType.SSR2)),
-            new FormChoice(nameof(DeviceType.OSR2)),
-            new FormChoice(nameof(DeviceType.OSR6)),
-            new FormChoice(nameof(DeviceType.TVIBE)),
+            new FormChoice(nameof(DeviceType.SSR1)) { Capabilities = CapabilitiesFor(DeviceType.SSR1) },
+            new FormChoice(nameof(DeviceType.SSR2)) { Capabilities = CapabilitiesFor(DeviceType.SSR2) },
+            new FormChoice(nameof(DeviceType.OSR2)) { Capabilities = CapabilitiesFor(DeviceType.OSR2) },
+            new FormChoice(nameof(DeviceType.OSR6)) { Capabilities = CapabilitiesFor(DeviceType.OSR6) },
+            new FormChoice(nameof(DeviceType.TVIBE)) { Capabilities = CapabilitiesFor(DeviceType.TVIBE) },
         ],
     };
 
@@ -288,18 +313,12 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
         CancellationToken cancellationToken
     )
     {
-        // Dynamic: only offer the channels the saved device type actually has.
-        // Changing the device type and saving re-renders the page with the new channels.
-        var savedType = settings.GetRawValue(DeviceTypeField.Name);
-        var deviceType = Enum.TryParse<DeviceType>(savedType, out var parsed) ? parsed : DeviceType.SSR2;
-        var channels = new Device(deviceType).ChannelsMap;
-
+        // Every channel field is always in the form; the client hides the ones the
+        // selected device does not have (capability requirements), so switching the
+        // Device dropdown updates the channels live without saving.
         var channelFields = new List<FormField>();
-        foreach (var (id, prop, _, hasRange, _) in ChannelSpecs)
+        foreach (var (_, prop, _, hasRange, _) in ChannelSpecs)
         {
-            if (!channels.ContainsKey(id))
-                continue;
-
             channelFields.Add(ChannelFields[prop + "Enabled"]);
             if (hasRange)
             {
@@ -316,7 +335,7 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
             SerialPortField,
             NetworkAddressField,
             NetworkPortField,
-            FormTitleField.Create("Channels", text: $"Motion channels of the {deviceType} device. Range sliders set the physical limits each channel may travel."),
+            FormTitleField.Create("Channels", text: "Only the channels of the selected device are shown. Range sliders set the physical limits each channel may travel."),
             .. channelFields,
             FormTitleField.Create("Behavior"),
             AutoReplyDelayField,
