@@ -30,14 +30,45 @@ public sealed class TCodeChatAugmentationInstance(
     /// </summary>
     public IEnumerable<ClientUpdateContextMessage> RegisterChatContext()
     {
+        _lastKnownConnected = tCodeService.IsConnected();
         tCodeService.StateChanged += OnDeviceStateChanged;
         return [BuildContextMessage()];
     }
 
+    private bool _lastKnownConnected;
+
     private void OnDeviceStateChanged(object? sender, EventArgs e)
     {
+        var isConnected = tCodeService.IsConnected();
+        var wasConnected = _lastKnownConnected;
+        _lastKnownConnected = isConnected;
+
         // Fire-and-forget: push the updated state so the model sees it on the next turn.
         _ = PushContextAsync();
+
+        // Unexpected disconnect (device powered off or link dropped, not a
+        // deliberate tcode_disconnect): let the character know right away and
+        // have it react, instead of waiting for the user's next message.
+        if (wasConnected && !isConnected && !tCodeService.DisconnectWasRequested)
+        {
+            _ = ReactToUnexpectedDisconnectAsync();
+        }
+    }
+
+    private async Task ReactToUnexpectedDisconnectAsync()
+    {
+        try
+        {
+            await session.SendSecretAsync(
+                "The TCode device has unexpectedly disconnected (it may have been powered off or lost its connection). The device is no longer responding to commands.",
+                cancellationToken: session.Abort
+            );
+            await session.TriggerReplyAsync(session.Abort);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to react to unexpected TCode disconnect");
+        }
     }
 
     private async Task PushContextAsync()
@@ -76,8 +107,8 @@ public sealed class TCodeChatAugmentationInstance(
         var device = tCodeService.GetSelectedDevice();
 
         var stateText = isConnected
-            ? $"{{{{ user }}}}{{{{ char }}}} TCode device ({device.Name}) is connected. The device is ready and {{ char }} can control it with the tcode tools."
-            : $"{{{{ user }}}}{{{{ char }}}} TCode device ({device.Name}) is currently DISCONNECTED. {{ char }} must call the tcode_connect tool before the device can be controlled; it cannot move until connected.";
+            ? $"TCode device ({device.Name}) is connected. The device is ready and {{{{ char }}}} can control it with the tcode tools."
+            : $"TCode device ({device.Name}) is currently DISCONNECTED. {{{{ char }}}} must call the tcode_connect tool before the device can be controlled; it cannot move until connected.";
 
         return
         [

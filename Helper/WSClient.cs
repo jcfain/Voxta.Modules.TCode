@@ -50,6 +50,10 @@ namespace Voxta.Modules.TCode.Helper {
             //     uri = $"ws://{address}/ws";
             //  else
             webSocket = new();
+            // The fresh socket replaces the field-initialized one, so re-apply
+            // the keep-alive here. Without pings, a powered-off device is never
+            // detected: ReceiveAsync hangs, State stays Open, no event fires.
+            webSocket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(10);
             var uri = $"ws://{address}:{port}/ws";
             try
             {
@@ -81,12 +85,32 @@ namespace Voxta.Modules.TCode.Helper {
         public async Task Disconnect()
         {
             ConnectionChange(ConnectState.Disconnecting);
-            await webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", CancellationToken.None);
+            try
+            {
+                await webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                // The socket may already be dead (e.g. device powered off); nothing to close gracefully.
+                Console.WriteLine($"WsClient: Close error: {ex.Message}");
+            }
         }
 
         async void Send(string message)
         {
-            await SendMessage(webSocket, message);
+            try
+            {
+                await SendMessage(webSocket, message);
+            }
+            catch (Exception ex)
+            {
+                // async void: an unhandled exception here would crash the process.
+                Console.WriteLine($"WsClient: Send error: {ex.Message}");
+                // A failed send means the connection is gone; surface the state
+                // change so the chat learns the device is no longer reachable.
+                if (!IsConnected())
+                    ConnectionChange(ConnectState.Disconnected);
+            }
         }
 
         async Task ReceiveMessages()

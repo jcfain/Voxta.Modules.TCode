@@ -24,6 +24,14 @@ public class TCodeService
     /// </summary>
     public event EventHandler? StateChanged;
 
+    private bool _disconnectRequested;
+
+    /// <summary>
+    /// True if the most recent disconnect was initiated deliberately (disconnect
+    /// tool or action), as opposed to the device dropping unexpectedly.
+    /// </summary>
+    public bool DisconnectWasRequested => _disconnectRequested;
+
     public TCodeService(ILogger<TCodeService> logger)
     {
         _logger = logger;
@@ -66,6 +74,7 @@ public class TCodeService
     /// </summary>
     public async Task Connect()
     {
+        _disconnectRequested = false;
         if (_selectedDevice.ConnectionType == ConnectionType.Serial && !_connectionHandler.IsConnected(ConnectionType.Serial))
         {
             await _connectionHandler.Connect(_selectedDevice.ConnectionType, _selectedDevice.SerialPort);
@@ -81,6 +90,7 @@ public class TCodeService
     /// </summary>
     public async Task Disconnect()
     {
+        _disconnectRequested = true;
         await _connectionHandler.Disconnect();
     }
 
@@ -208,6 +218,12 @@ public class TCodeService
     private void OnConnectionChange(object? sender, ConnectionEventArgs e)
     {
         _logger.LogInformation("Connection for {Type} changed to: {State}", e.Type, e.State);
+
+        // A fresh connection clears the intentional-disconnect marker, so a
+        // later unexpected drop is still reported to the chat.
+        if (e.State == ConnectState.Connected)
+            _disconnectRequested = false;
+
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 

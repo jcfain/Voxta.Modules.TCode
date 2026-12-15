@@ -221,10 +221,12 @@ namespace Voxta.Modules.TCode.Helper
                 if(IsConnected(ConnectionType.WebSocket))
                     return;
                 if(webSocketClient == null)
+                {
                     webSocketClient = new WsClient();
 #pragma warning disable CS8622 // Nullability of reference types in type of parameter doesn't match the target delegate (possibly because of nullability attributes).
-                webSocketClient.ConnectedStateChange += OnConnectionChange;
+                    webSocketClient.ConnectedStateChange += OnConnectionChange;
 #pragma warning restore CS8622 // Nullability of reference types in type of parameter doesn't match the target delegate (possibly because of nullability attributes).
+                }
                               // Open Websocket port
                 try
                 {
