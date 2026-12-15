@@ -54,6 +54,7 @@ public class TCodeChatAugmentationsService(
                     new AugmentationToolDeclaration(TCodeConstants.StopToolName, TCodeConstants.ContextKey),
                     new AugmentationToolDeclaration(TCodeConstants.ConnectToolName, TCodeConstants.ContextKey),
                     new AugmentationToolDeclaration(TCodeConstants.DisconnectToolName, TCodeConstants.ContextKey),
+                    new AugmentationToolDeclaration(TCodeConstants.StoryToolName, TCodeConstants.ContextKey),
                 ],
 
                 // OptIn: user must explicitly enable this augmentation

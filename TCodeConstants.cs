@@ -24,6 +24,7 @@ public static class TCodeConstants
     public const string StopToolName = "tcode_stop";
     public const string ConnectToolName = "tcode_connect";
     public const string DisconnectToolName = "tcode_disconnect";
+    public const string StoryToolName = "tcode_story";
     public const string WaitToolName = "tcode_wait";
     
     /// <summary>

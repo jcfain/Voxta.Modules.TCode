@@ -1,0 +1,286 @@
+using Microsoft.Extensions.Logging;
+using Voxta.Abstractions.Chats.Sessions;
+
+namespace Voxta.Modules.TCode.ChatAugmentations;
+
+/// <summary>
+/// Per-chat story mode engine. While a story is active it owns the story
+/// state; for non-interactive stories it also drives the heartbeat that
+/// prompts the character to continue.
+///
+/// Timing model (event-driven, not a fixed tick): after a chunk is triggered
+/// the engine waits for the chat to report that delivery finished —
+/// speech completion when TTS is playing (SpeechCompleteActionScriptEvent),
+/// generation completion otherwise (GeneratingCompleteActionScriptEvent) —
+/// and only then starts a randomized pause before triggering the next chunk.
+/// Chunks therefore never overlap with the previous one still being spoken,
+/// and the pause is pure story beat. A fallback timer keeps the story moving
+/// if completion events never arrive.
+/// </summary>
+public sealed class TCodeStoryEngine(
+    IChatSessionChatAugmentationApi session,
+    Func<Task> onBeforeChunkAsync,
+    Func<string, Task> onStoryEndedAsync,
+    ILogger logger
+)
+{
+    /// <summary>Randomized pause between a finished chunk and the next prompt.</summary>
+    public const int MinPauseSeconds = 10;
+    public const int MaxPauseSeconds = 30;
+
+    /// <summary>
+    /// Safety net: if no completion events arrive (e.g. the client delivers
+    /// neither speech nor generation events), trigger the next chunk anyway
+    /// after this long.
+    /// </summary>
+    public const int FallbackSeconds = 180;
+
+    /// <summary>Safety cap so a story cannot run forever.</summary>
+    public const int MaxChunks = 40;
+
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Random _random = new();
+    private CancellationTokenSource? _fallbackCts;
+
+    public bool IsActive { get; private set; }
+    public bool IsInteractive { get; private set; }
+
+    /// <summary>
+    /// True while the story is on hold: the heartbeat is suspended and the
+    /// device is stopped, but the story state (topic, chunk count) is kept
+    /// so it can be resumed later.
+    /// </summary>
+    public bool IsPaused { get; private set; }
+
+    public string? Topic { get; private set; }
+    public int ChunkCount { get; private set; }
+
+    // Completion tracking for the chunk currently being delivered.
+    private bool _awaitingCompletion;
+    private bool _speechStarted;
+    private bool _nextTickScheduled;
+
+    // Bumped on pause/resume/stop so a tick that was already waiting out its
+    // pause knows it has been superseded and must not fire.
+    private int _scheduleGeneration;
+
+    /// <summary>
+    /// Begin a story. The first chunk is triggered by the caller (tool call or
+    /// manual command); for non-interactive stories the engine then waits for
+    /// it to finish being delivered and schedules the rest.
+    /// </summary>
+    public void Start(string? topic, bool interactive)
+    {
+        IsActive = true;
+        IsInteractive = interactive;
+        IsPaused = false;
+        Topic = string.IsNullOrWhiteSpace(topic) ? null : topic.Trim();
+        ChunkCount = 0;
+
+        _awaitingCompletion = !interactive;
+        _speechStarted = false;
+        _nextTickScheduled = false;
+        ArmFallback();
+    }
+
+    /// <summary>End the story (idempotent). Does not touch the device.</summary>
+    public void Stop()
+    {
+        IsActive = false;
+        _scheduleGeneration++;
+    }
+
+    /// <summary>
+    /// Put the story on hold: suspends the heartbeat and keeps the state so
+    /// it can be resumed. The caller is responsible for stopping the device.
+    /// </summary>
+    public void Pause()
+    {
+        if (!IsActive || IsPaused)
+            return;
+
+        IsPaused = true;
+        _scheduleGeneration++;
+        _nextTickScheduled = false;
+    }
+
+    /// <summary>
+    /// Take a paused story off hold. The reply that resumes the story is
+    /// treated like the first chunk: once it finishes being delivered, the
+    /// heartbeat schedules the next one.
+    /// </summary>
+    public void Resume()
+    {
+        if (!IsActive || !IsPaused)
+            return;
+
+        IsPaused = false;
+        _awaitingCompletion = !IsInteractive;
+        _speechStarted = false;
+        _nextTickScheduled = false;
+        _scheduleGeneration++;
+        ArmFallback();
+    }
+
+    /// <summary>The client started playing a spoken chunk of a message.</summary>
+    public void OnSpeechStart()
+    {
+        if (IsActive && !IsPaused && _awaitingCompletion)
+            _speechStarted = true;
+    }
+
+    /// <summary>A reply finished generating (or was cancelled).</summary>
+    public void OnGeneratingComplete()
+    {
+        if (!IsActive || IsPaused || !_awaitingCompletion)
+            return;
+
+        // With TTS, generation finishing doesn't mean the chunk was heard yet;
+        // wait for SpeechComplete. Without speech events the fallback covers it.
+        if (!_speechStarted)
+            _ = ScheduleNextAsync();
+    }
+
+    /// <summary>The client finished playing a message.</summary>
+    public void OnSpeechComplete()
+    {
+        if (!IsActive || IsPaused || !_awaitingCompletion)
+            return;
+
+        _awaitingCompletion = false;
+        _ = ScheduleNextAsync();
+    }
+
+    private void ArmFallback()
+    {
+        _fallbackCts?.Cancel();
+        _fallbackCts?.Dispose();
+        _fallbackCts = new CancellationTokenSource();
+        var token = _fallbackCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(FallbackSeconds), token);
+                if (IsActive && !IsPaused && _awaitingCompletion && !_nextTickScheduled)
+                {
+                    logger.LogInformation(
+                        "Story completion events did not arrive; using fallback timer"
+                    );
+                    _ = ScheduleNextAsync();
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Superseded by a real completion event or stopped.
+            }
+        });
+    }
+
+    private async Task ScheduleNextAsync()
+    {
+        if (!IsActive || IsInteractive || IsPaused || _nextTickScheduled)
+            return;
+
+        _nextTickScheduled = true;
+        var generation = ++_scheduleGeneration;
+        try
+        {
+            var pause = TimeSpan.FromSeconds(
+                _random.Next(MinPauseSeconds, MaxPauseSeconds + 1)
+            );
+            await Task.Delay(pause, _cts.Token);
+
+            // Superseded by a pause/resume/stop while the pause was running?
+            if (!IsActive || IsPaused || generation != _scheduleGeneration)
+                return;
+
+            if (ChunkCount >= MaxChunks)
+            {
+                IsActive = false;
+                try
+                {
+                    await onStoryEndedAsync(
+                        $"the story reached its maximum length ({MaxChunks} chunks)"
+                    );
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "Story end callback failed");
+                }
+                return;
+            }
+
+            ChunkCount++;
+            _awaitingCompletion = true;
+            _speechStarted = false;
+            _nextTickScheduled = false;
+            ArmFallback();
+
+            await onBeforeChunkAsync();
+            await session.TriggerReplyAsync(_cts.Token);
+            logger.LogInformation(
+                "Story heartbeat: prompted chunk {Chunk} for session {SessionId} after a {Pause:F0}s pause",
+                ChunkCount,
+                session.SessionId,
+                pause.TotalSeconds
+            );
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopped or disposed.
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Story heartbeat failed");
+        }
+    }
+
+    /// <summary>
+    /// The story context pushed to the model while a story is active.
+    /// </summary>
+    public string BuildContextText()
+    {
+        if (IsPaused)
+        {
+            return
+                $"**Story Mode — PAUSED**\n" +
+                $"The story{(Topic is null ? "" : $" ({Topic})")} is on hold — {{ user }} asked for a break or paused it.\n" +
+                "- Do NOT continue the story, prompt to continue it, or move the device for story purposes. The device is stopped.\n" +
+                "- Chat and interact normally with {{ user }}.\n" +
+                $"- If {{ user }} indicates they want to continue, call tcode_story with action \"resume\" and pick the story up from where it left off (the story so far is in the chat history; chunk {ChunkCount + 1} is next).\n" +
+                "- If they want to end it for good, call tcode_story with action \"stop\".";
+        }
+
+        var topicLine = Topic is null
+            ? "an engaging story of your own invention"
+            : $"the story {{ user }} asked for: {Topic}";
+
+        var continuation = IsInteractive
+            ? "- This is an INTERACTIVE story: end every chunk with a question or a decision point for {{ user }}, then WAIT for their reply. You will NOT be prompted automatically; when {{ user }} answers, continue the story from their choice.\n"
+            : $"- After each chunk finishes being spoken, you will be prompted again after a short pause (about {MinPauseSeconds}–{MaxPauseSeconds} seconds). Keep going until the story reaches a satisfying close, then call tcode_story with action \"stop\".\n";
+
+        return
+            $"**Story Mode — ACTIVE (chunk {ChunkCount + 1})**\n" +
+            $"You are telling {{ user }} a story: {topicLine}.\n" +
+            "- Vary your chunk length with the story's rhythm: quick, punchy chunks (1–2 sentences) for action, tension or surprises; longer, flowing chunks (3–5 sentences) for calm, descriptive or emotional moments. Every chunk is still one beat — never a whole chapter.\n" +
+            "- Each chunk advances the plot.\n" +
+            "- In every chunk, call tcode_stroke to match the scene's rhythm: slow, soft and gentle for calm moments; faster, deeper and stronger for intense or exciting ones.\n" +
+            "- The pattern you set applies while THIS chunk is being spoken — the device starts moving as your chunk begins. Choose it for this chunk's overall mood, and shift it from chunk to chunk as the story's intensity rises and falls, so the movement always mirrors what is being said right now. Short action beats can pair with quick pattern changes; long calm stretches with one sustained, steady pattern.\n" +
+            continuation +
+            "- If {{ user }} says something mid-story, respond briefly in character, then continue or follow their lead.\n" +
+            "- If {{ user }} asks for a break or wants to pause — 'hold on', 'let's finish this later', 'I need a break' — in any words — call tcode_story with action \"pause\"; the device stops and the story waits for them.\n" +
+            "- Asking for a story was {{ user }}'s consent to device movement during the story — no re-confirmation needed. tcode_stop (or the manual 'tcode stop' command) always overrides everything.\n" +
+            "- If the device is disconnected, keep telling the story without device calls.";
+    }
+
+    public void Dispose()
+    {
+        IsActive = false;
+        _fallbackCts?.Cancel();
+        _fallbackCts?.Dispose();
+        _cts.Cancel();
+        _cts.Dispose();
+    }
+}

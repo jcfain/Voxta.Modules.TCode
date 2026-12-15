@@ -1,6 +1,9 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using Voxta.Abstractions.Chats.Objects.Characters;
 using Voxta.Abstractions.Chats.Sessions;
+using Voxta.Abstractions.Model;
+using Voxta.Abstractions.Scripting.ActionScripts;
 using Voxta.Abstractions.Services.Agents;
 using Voxta.Abstractions.Services.ChatAugmentations;
 using Voxta.Model.Shared;
@@ -12,17 +15,129 @@ namespace Voxta.Modules.TCode.ChatAugmentations;
 /// <summary>
 /// Handles tool calls for TCode device control and keeps the AI informed
 /// of the real device state (context is registered at chat start and pushed
-/// again whenever the connection state changes).
+/// again whenever the connection state changes). Also listens to chat script
+/// events so story mode can time its heartbeat to when a chunk has actually
+/// finished being spoken (TTS) or generated.
 /// </summary>
 public sealed class TCodeChatAugmentationInstance(
     IChatSessionChatAugmentationApi session,
     TCodeService tCodeService,
     ILogger<TCodeChatAugmentationInstance> logger
-) : IToolsChatAugmentation, IContextAugmentation, IChatInboundTextAugmentation
+) : IToolsChatAugmentation, IContextAugmentation, IChatInboundTextAugmentation, IChatScriptEventsAugmentation
 {
     public ServiceTypes[] GetRequiredServiceTypes() => [];
     
     public IToolPermissionGrantWriter? GrantWriter => null;
+
+    /// <summary>
+    /// Per-chat story mode engine. The heartbeat pushes the story context
+    /// before each spontaneous chunk; when the story ends on its own (max
+    /// chunks) the character gets a secret note and a chance to wrap up.
+    /// Created lazily because field initializers can't reference instance methods.
+    /// </summary>
+    private TCodeStoryEngine? _storyEngine;
+
+    private TCodeStoryEngine Story => _storyEngine ??= new TCodeStoryEngine(
+        session,
+        PushContextAsync,
+        OnStoryEndedAsync,
+        logger
+    );
+
+    private async Task OnStoryEndedAsync(string reason)
+    {
+        await StopStoryAsync(reason);
+        try
+        {
+            await session.SendSecretAsync(
+                $"Story mode has ended automatically ({reason}). If the story is still running, wrap it up gracefully in your next reply.",
+                cancellationToken: session.Abort
+            );
+            await session.TriggerReplyAsync(session.Abort);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to announce automatic story end");
+        }
+    }
+
+    private async Task StartStoryAsync(string? topic, bool interactive)
+    {
+        Story.Start(topic, interactive);
+        await PushContextAsync();
+        logger.LogInformation(
+            "Story mode started (interactive: {Interactive}, topic: {Topic})",
+            interactive,
+            topic ?? "(none)"
+        );
+    }
+
+    private async Task StopStoryAsync(string reason)
+    {
+        if (!Story.IsActive)
+            return;
+
+        Story.Stop();
+
+        // The story tied the movement to its cadence; ending it ends the motion.
+        tCodeService.HandleStop();
+
+        await PushContextAsync();
+        logger.LogInformation("Story mode ended ({Reason})", reason);
+    }
+
+    private async Task PauseStoryAsync()
+    {
+        Story.Pause();
+
+        // A break means a break: stop the movement too.
+        tCodeService.HandleStop();
+
+        await PushContextAsync();
+        logger.LogInformation("Story mode paused (session {SessionId})", session.SessionId);
+    }
+
+    private async Task ResumeStoryAsync()
+    {
+        Story.Resume();
+        await PushContextAsync();
+        logger.LogInformation("Story mode resumed (session {SessionId})", session.SessionId);
+    }
+
+    /// <summary>
+    /// Forward chat script events to the story engine so the heartbeat is
+    /// timed to when a chunk has actually finished being delivered:
+    /// speech completion when TTS plays, generation completion otherwise.
+    /// </summary>
+    public Task OnChatScriptEvent(
+        IActionScriptEvent e,
+        ChatMessageData? message,
+        ICharacterOrUserData? character,
+        CancellationToken cancellationToken
+    )
+    {
+        // Only track events while a story is actually running; don't create
+        // the engine just because events arrived.
+        if (_storyEngine is not { IsActive: true })
+            return Task.CompletedTask;
+
+        switch (e)
+        {
+            case SpeechStartActionScriptEvent:
+                _storyEngine.OnSpeechStart();
+                break;
+
+            case GeneratingCompleteActionScriptEvent:
+                _storyEngine.OnGeneratingComplete();
+                break;
+
+            case SpeechCompleteActionScriptEvent:
+                _storyEngine.OnSpeechComplete();
+                break;
+        }
+
+        return Task.CompletedTask;
+    }
 
     /// <summary>
     /// Register the device state context at chat start and keep it in sync
@@ -110,8 +225,8 @@ public sealed class TCodeChatAugmentationInstance(
             ? $"TCode device ({device.Name}) is connected."
             : $"TCode device ({device.Name}) is currently DISCONNECTED.";
 
-        return
-        [
+        var states = new List<ContextDefinition>
+        {
             new()
             {
                 Name = "tcode_device_state",
@@ -128,9 +243,21 @@ public sealed class TCodeChatAugmentationInstance(
                     "- Never move the device (tcode_stroke) until {{ user }} has clearly indicated they are ready. A natural 'yes', 'I'm ready', or similar — not silence, not assumption.\n" +
                     "- If {{ user }} is not ready, be understanding and wait; don't bring it up again until they do.\n" +
                     "- If {{ user }} asks to stop or pause — in any words — call tcode_stop immediately, no confirmation needed.\n" +
-                    "- {{ user }} can also control the device directly with manual commands: /tcode stop, /tcode connect, /tcode disconnect, /tcode pattern <range> <position> <speed>. When one of these appears, react to it naturally in your reply."
+                    "- If {{ user }} asks for a story in any words — 'tell me a story', 'story mode', 'something interactive', 'tell me a story about ...' — call tcode_story to start it. Asking for a story is consent to device movement during the story; the tool result and the story context explain the rest.\n" +
+                    "- {{ user }} can also control the device directly with manual commands: tcode stop, tcode connect, tcode disconnect, tcode pattern <range> <position> <speed>, tcode story on [interactive] [topic], tcode story pause, tcode story resume, tcode story off (they may be prefixed with / ! or #). When one of these appears, react to it naturally in your reply."
             }
-        ];
+        };
+
+        if (Story.IsActive)
+        {
+            states.Add(new ContextDefinition
+            {
+                Name = "tcode_story",
+                Text = Story.BuildContextText()
+            });
+        }
+
+        return [.. states];
     }
 
     /// <summary>
@@ -187,6 +314,41 @@ public sealed class TCodeChatAugmentationInstance(
                 Permission = ToolPermissionClass.Act,
                 Display = ToolDisplayMode.Pill,
             },
+
+            new ChatTool(
+                TCodeConstants.StoryToolName,
+                "Start or stop story mode. Call this whenever {{ user }} asks for a story in any words ('tell me a story', 'story mode', 'something interactive', 'tell me a story about ...'). Asking for a story is {{ user }}'s consent to device movement during the story. In story mode you narrate in short chunks and call tcode_stroke to match the scene's rhythm.",
+                ChatToolSchema.FromArguments(
+                [
+                    new FunctionArgumentDefinition
+                    {
+                        Name = "action",
+                        Description = "\"start\" to begin a story, \"pause\" to put it on hold (device stops), \"resume\" to continue a paused story, \"stop\" to end it.",
+                        Type = FunctionArgumentType.String,
+                        Required = true,
+                    },
+                    new FunctionArgumentDefinition
+                    {
+                        Name = "interactive",
+                        Description = "true for an interactive story that asks {{ user }} for direction and waits for their reply before continuing; false for a story told continuously with automatic prompts to continue. Default false.",
+                        Type = FunctionArgumentType.Boolean,
+                        Required = false,
+                    },
+                    new FunctionArgumentDefinition
+                    {
+                        Name = "topic",
+                        Description = "Optional story topic or premise from {{ user }} (e.g. \"a space adventure\"). Omit to invent one yourself.",
+                        Type = FunctionArgumentType.String,
+                        Required = false,
+                    },
+                ]),
+                TCodeConstants.ContextKey
+            )
+            {
+                AugmentationKey = TCodeConstants.AugmentationKey,
+                Permission = ToolPermissionClass.Act,
+                Display = ToolDisplayMode.Pill,
+            },
         ]);
     }
 
@@ -224,6 +386,9 @@ public sealed class TCodeChatAugmentationInstance(
                 case TCodeConstants.DisconnectToolName:
                     await tCodeService.Disconnect();
                     return new ChatToolCallResult($"Device disconnected. {tCodeService.DescribeDeviceState()}");
+                    
+                case TCodeConstants.StoryToolName:
+                    return await HandleStory(arguments);
                     
                 default:
                     return new ChatToolCallResult($"Unknown tool: {toolName}", IsError: true);
@@ -316,6 +481,88 @@ public sealed class TCodeChatAugmentationInstance(
     }
 
     /// <summary>
+    /// Handle the tcode_story tool: start or stop story mode.
+    /// </summary>
+    private async ValueTask<ChatToolCallResult> HandleStory(JsonElement? arguments)
+    {
+        if (arguments is not { ValueKind: JsonValueKind.Object } args)
+            return new ChatToolCallResult("Invalid arguments for story.", IsError: true);
+
+        var action = args.TryGetProperty("action", out var actionProp)
+            ? actionProp.ToString().Trim().ToLowerInvariant()
+            : "";
+
+        var interactive = args.TryGetProperty("interactive", out var interactiveProp)
+            && (interactiveProp.ValueKind == JsonValueKind.True
+                || (interactiveProp.ValueKind == JsonValueKind.String
+                    && bool.TryParse(interactiveProp.ToString(), out var ib) && ib));
+
+        var topic = args.TryGetProperty("topic", out var topicProp)
+            && topicProp.ValueKind == JsonValueKind.String
+            ? topicProp.GetString()
+            : null;
+
+        switch (action)
+        {
+            case "start":
+                if (Story.IsActive)
+                    return new ChatToolCallResult(
+                        "A story is already in progress. Continue it, or end it first with action \"stop\"."
+                    );
+
+                await StartStoryAsync(topic, interactive);
+                return new ChatToolCallResult(
+                    interactive
+                        ? $"Interactive story mode started{(string.IsNullOrWhiteSpace(topic) ? "" : $" (topic: {topic})")}. " +
+                          "Begin now: tell the opening chunk (a beat or two, matched to the mood), call tcode_stroke with a pattern matching the mood, " +
+                          "then end with a question or decision point for {{ user }} and wait for their reply. " +
+                          "The story context now contains the full rules."
+                        : $"Story mode started{(string.IsNullOrWhiteSpace(topic) ? "" : $" (topic: {topic})")}. " +
+                          "Begin now: tell the opening chunk (a beat or two, matched to the mood) and call tcode_stroke with a pattern matching the mood. " +
+                          "After each chunk finishes being spoken you will be prompted again after a short pause - keep going until the story concludes, then call tcode_story with action \"stop\". " +
+                          "The story context now contains the full rules."
+                );
+
+            case "pause":
+                if (!Story.IsActive)
+                    return new ChatToolCallResult("No story is currently in progress.");
+                if (Story.IsPaused)
+                    return new ChatToolCallResult("The story is already paused.");
+
+                await PauseStoryAsync();
+                return new ChatToolCallResult(
+                    "Story paused and the device stopped. When {{ user }} indicates they want to continue, " +
+                    "call tcode_story with action \"resume\" and pick the story up from where it left off."
+                );
+
+            case "resume":
+                if (!Story.IsActive)
+                    return new ChatToolCallResult("No story to resume.");
+                if (!Story.IsPaused)
+                    return new ChatToolCallResult("The story is already running.");
+
+                await ResumeStoryAsync();
+                return new ChatToolCallResult(
+                    "Story resumed. Continue the story now from where it left off — the story so far is in the chat history. " +
+                    "Call tcode_stroke with a pattern matching the current scene mood."
+                );
+
+            case "stop":
+                if (!Story.IsActive)
+                    return new ChatToolCallResult("No story is currently in progress.");
+
+                await StopStoryAsync("the model ended the story");
+                return new ChatToolCallResult($"Story mode ended. {tCodeService.DescribeDeviceState()}");
+
+            default:
+                return new ChatToolCallResult(
+                    $"Unknown story action '{action}'. Use \"start\" or \"stop\".",
+                    IsError: true
+                );
+        }
+    }
+
+    /// <summary>
     /// Build the stroke tool's argument schema dynamically from the selected device's channels.
     /// Emits Range/Position/Speed for non-switch channels and Position only for switch channels,
     /// using the exact same key names that <see cref="TCodeService.HandleStroke"/> looks up.
@@ -397,10 +644,17 @@ public sealed class TCodeChatAugmentationInstance(
             return text;
 
         var trimmed = text.Trim();
-        if (!trimmed.StartsWith("/tcode", StringComparison.OrdinalIgnoreCase))
+
+        // Accept several prefixes in case the client intercepts "/" as a command:
+        // "/tcode stop", "!tcode stop", "#tcode stop" or even bare "tcode stop".
+        var parts = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0)
             return text;
 
-        var parts = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var first = parts[0].TrimStart('/', '!', '#').ToLowerInvariant();
+        if (first != "tcode")
+            return text;
+
         var command = parts.Length > 1 ? parts[1].ToLowerInvariant() : "";
 
         string outcome;
@@ -433,8 +687,12 @@ public sealed class TCodeChatAugmentationInstance(
                     outcome = $"the user manually changed the stroke pattern (range {range}, position {position}, speed {speed})";
                     break;
 
+                case "story" when parts.Length >= 3:
+                    outcome = await HandleStoryCommand(parts[2..]);
+                    break;
+
                 default:
-                    outcome = "the user typed an unknown /tcode command. Valid commands: stop, connect, disconnect, pattern <range> <position> <speed>";
+                    outcome = "the user typed an unknown /tcode command. Valid commands: stop, connect, disconnect, pattern <range> <position> <speed>, story on [interactive] [topic], story off";
                     break;
             }
         }
@@ -451,9 +709,77 @@ public sealed class TCodeChatAugmentationInstance(
         return $"({outcome}.)";
     }
 
+    /// <summary>
+    /// Handle the "tcode story on/off/pause/resume" manual command. Tokens after
+    /// the command: on|start [interactive] [topic...] | pause | resume | off|stop|end.
+    /// </summary>
+    private async Task<string> HandleStoryCommand(string[] tokens)
+    {
+        var verb = tokens[0].ToLowerInvariant();
+
+        if (verb is "on" or "start")
+        {
+            // "on" while a story is paused resumes it instead of starting over.
+            if (Story.IsActive && Story.IsPaused)
+            {
+                await ResumeStoryAsync();
+                return "the user manually resumed the paused story - continue it now from where it left off";
+            }
+
+            if (Story.IsActive)
+                return "a story is already in progress";
+
+            var interactive = tokens.Any(t => t.Equals("interactive", StringComparison.OrdinalIgnoreCase));
+            var topicTokens = tokens.Where(t => !t.Equals("interactive", StringComparison.OrdinalIgnoreCase));
+            var topic = string.Join(' ', topicTokens);
+
+            await StartStoryAsync(string.IsNullOrWhiteSpace(topic) ? null : topic, interactive);
+
+            return interactive
+                ? "the user manually started an interactive story - begin it now, ending each chunk with a question or decision point and waiting for their reply"
+                : $"the user manually started a story{(string.IsNullOrWhiteSpace(topic) ? "" : $" about: {topic}")} - begin it now";
+        }
+
+        if (verb is "pause")
+        {
+            if (!Story.IsActive)
+                return "there was no story in progress";
+            if (Story.IsPaused)
+                return "the story is already paused";
+
+            await PauseStoryAsync();
+            return "the user manually paused the story - acknowledge the break naturally and wait; do not continue the story until it is resumed";
+        }
+
+        if (verb is "resume")
+        {
+            if (!Story.IsActive)
+                return "there was no story to resume";
+            if (!Story.IsPaused)
+                return "the story is already running";
+
+            await ResumeStoryAsync();
+            return "the user manually resumed the story - continue it now from where it left off";
+        }
+
+        if (verb is "off" or "stop" or "end")
+        {
+            if (!Story.IsActive)
+                return "there was no story in progress";
+
+            await StopStoryAsync("the user ended the story manually");
+            return "the user manually ended story mode";
+        }
+
+        return "usage: tcode story on [interactive] [topic] | pause | resume | off";
+    }
+
     public async ValueTask DisposeAsync()
     {
         tCodeService.StateChanged -= OnDeviceStateChanged;
+
+        // Stop the story heartbeat before tearing the device down.
+        _storyEngine?.Dispose();
 
         // Chat is ending: stop any movement and release the device so it
         // doesn't keep running (or stay connected) after the conversation.
