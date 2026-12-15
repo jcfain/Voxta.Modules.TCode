@@ -14,11 +14,11 @@ public class TCodeModuleSettings
     public UserDevice Device { get; set; } = new()
     {
         Name = "Default",
-        DeviceType = DeviceType.SSR2,
+        DeviceType = DeviceType.OSR2,
         ConnectionType = ConnectionType.Serial,
         SerialPort = "/dev/ttyUSB0",
         NetworkAddress = "tcode.local",
-        NetworkPort = 80,
+        NetworkPort = 8000,
         StrokeEnabled = true,
         StrokeMin = 0,
         StrokeMax = 9999,

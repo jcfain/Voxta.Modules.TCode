@@ -4,22 +4,90 @@ using Voxta.Abstractions.Chats.Sessions;
 using Voxta.Abstractions.Services.Agents;
 using Voxta.Abstractions.Services.ChatAugmentations;
 using Voxta.Model.Shared;
+using Voxta.Model.WebsocketMessages.ClientMessages;
 using Voxta.Modules.TCode.Services;
 
 namespace Voxta.Modules.TCode.ChatAugmentations;
 
 /// <summary>
-/// Handles tool calls for TCode device control
+/// Handles tool calls for TCode device control and keeps the AI informed
+/// of the real device state (context is registered at chat start and pushed
+/// again whenever the connection state changes).
 /// </summary>
 public sealed class TCodeChatAugmentationInstance(
     IChatSessionChatAugmentationApi session,
     TCodeService tCodeService,
     ILogger<TCodeChatAugmentationInstance> logger
-) : IToolsChatAugmentation
+) : IToolsChatAugmentation, IContextAugmentation
 {
     public ServiceTypes[] GetRequiredServiceTypes() => [];
     
     public IToolPermissionGrantWriter? GrantWriter => null;
+
+    /// <summary>
+    /// Register the device state context at chat start and keep it in sync
+    /// with connection changes for the rest of the chat.
+    /// </summary>
+    public IEnumerable<ClientUpdateContextMessage> RegisterChatContext()
+    {
+        tCodeService.StateChanged += OnDeviceStateChanged;
+        return [BuildContextMessage()];
+    }
+
+    private void OnDeviceStateChanged(object? sender, EventArgs e)
+    {
+        // Fire-and-forget: push the updated state so the model sees it on the next turn.
+        _ = PushContextAsync();
+    }
+
+    private async Task PushContextAsync()
+    {
+        try
+        {
+            await session.SetContexts(
+                TCodeConstants.ContextKey,
+                BuildStates(),
+                session.Abort
+            );
+            logger.LogInformation(
+                "Pushed updated TCode device state to session {SessionId}",
+                session.SessionId
+            );
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to push updated TCode device state");
+        }
+    }
+
+    private ClientUpdateContextMessage BuildContextMessage()
+    {
+        return new ClientUpdateContextMessage
+        {
+            ContextKey = TCodeConstants.ContextKey,
+            SessionId = session.SessionId,
+            Contexts = BuildStates()
+        };
+    }
+
+    private ContextDefinition[] BuildStates()
+    {
+        var isConnected = tCodeService.IsConnected();
+        var device = tCodeService.GetSelectedDevice();
+
+        var stateText = isConnected
+            ? $"{{{{ user }}}}{{{{ char }}}} TCode device ({device.Name}) is connected. The device is ready and {{ char }} can control it with the tcode tools."
+            : $"{{{{ user }}}}{{{{ char }}}} TCode device ({device.Name}) is currently DISCONNECTED. {{ char }} must call the tcode_connect tool before the device can be controlled; it cannot move until connected.";
+
+        return
+        [
+            new()
+            {
+                Name = "tcode_device_state",
+                Text = stateText
+            }
+        ];
+    }
 
     /// <summary>
     /// Define the tools available to the AI
@@ -81,7 +149,7 @@ public sealed class TCodeChatAugmentationInstance(
     /// <summary>
     /// Handle tool calls from the AI
     /// </summary>
-    public ValueTask<ChatToolCallResult> CallToolAsync(
+    public async ValueTask<ChatToolCallResult> CallToolAsync(
         string toolName,
         JsonElement? arguments,
         CancellationToken cancellationToken
@@ -94,34 +162,33 @@ public sealed class TCodeChatAugmentationInstance(
             switch (toolName)
             {
                 case TCodeConstants.StrokeToolName:
-                    return ValueTask.FromResult(HandleStroke(arguments));
+                    return await HandleStroke(arguments);
                     
                 case TCodeConstants.StopToolName:
                     tCodeService.HandleStop();
-                    return ValueTask.FromResult(new ChatToolCallResult("Device stopped."));
+                    return new ChatToolCallResult($"All channels stopped. {tCodeService.DescribeDeviceState()}");
                     
                 case TCodeConstants.ConnectToolName:
-                    // Note: Connect is async, but we can't await in this method
-                    // You may need to make this async or use fire-and-forget
-                    _ = tCodeService.Connect();
-                    return ValueTask.FromResult(new ChatToolCallResult("Connecting to device..."));
+                    await tCodeService.Connect();
+                    if (tCodeService.IsConnected())
+                        return new ChatToolCallResult($"Device connected. {tCodeService.DescribeDeviceState()}");
+                    return new ChatToolCallResult(
+                        $"Could not connect to the device. {tCodeService.DescribeDeviceState()}",
+                        IsError: true
+                    );
                     
                 case TCodeConstants.DisconnectToolName:
-                    _ = tCodeService.Disconnect();
-                    return ValueTask.FromResult(new ChatToolCallResult("Disconnecting from device..."));
+                    await tCodeService.Disconnect();
+                    return new ChatToolCallResult($"Device disconnected. {tCodeService.DescribeDeviceState()}");
                     
                 default:
-                    return ValueTask.FromResult(
-                        new ChatToolCallResult($"Unknown tool: {toolName}", IsError: true)
-                    );
+                    return new ChatToolCallResult($"Unknown tool: {toolName}", IsError: true);
             }
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Error handling tool {ToolName}", toolName);
-            return ValueTask.FromResult(
-                new ChatToolCallResult($"Device error: {ex.Message}", IsError: true)
-            );
+            return new ChatToolCallResult($"Device error: {ex.Message}", IsError: true);
         }
     }
 
@@ -129,8 +196,14 @@ public sealed class TCodeChatAugmentationInstance(
     /// Parse arguments and handle stroke action
     /// Handles all dynamic channel arguments based on device type
     /// </summary>
-    private ChatToolCallResult HandleStroke(JsonElement? arguments)
+    private async ValueTask<ChatToolCallResult> HandleStroke(JsonElement? arguments)
     {
+        if (!tCodeService.IsConnected())
+            return new ChatToolCallResult(
+                $"Cannot stroke: the device is not connected. {tCodeService.DescribeDeviceState()}",
+                IsError: true
+            );
+
         if (arguments is not { ValueKind: JsonValueKind.Object } args)
             return new ChatToolCallResult("Invalid arguments for stroke.", IsError: true);
 
@@ -168,7 +241,7 @@ public sealed class TCodeChatAugmentationInstance(
 
         tCodeService.HandleStroke(strokeArgs);
         
-        return new ChatToolCallResult("Device stroke action executed.");
+        return new ChatToolCallResult($"Stroke action executed. {tCodeService.DescribeDeviceState()}");
     }
 
     /// <summary>
@@ -241,5 +314,9 @@ public sealed class TCodeChatAugmentationInstance(
         return [.. arguments];
     }
 
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    public ValueTask DisposeAsync()
+    {
+        tCodeService.StateChanged -= OnDeviceStateChanged;
+        return ValueTask.CompletedTask;
+    }
 }

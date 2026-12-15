@@ -133,7 +133,9 @@ namespace Voxta.Modules.TCode.Helper
             this.port = port;
             this.connectionType = connectionType;
             Logger.LogInformation("Connect");
-            _ = SetupConnection();
+            // Await the setup so callers can observe the real connection outcome
+            // (previously fire-and-forget, so callers always saw "Connecting...").
+            await SetupConnection();
         }
 
         public void SendTCode(string tcode)
@@ -167,6 +169,9 @@ namespace Voxta.Modules.TCode.Helper
                     if (!SerialPort.GetPortNames().Contains(address))
                     {
                         Logger.LogError("Serial port not found: {port}", address);
+                        // Reset the state so a later Connect() attempt isn't blocked
+                        // by the stuck "Connecting" state.
+                        ConnectionChange(connectionType, ConnectState.Disconnected);
                         return;
                     }
                     serial.PortName = address;

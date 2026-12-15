@@ -81,11 +81,13 @@ public class TCodeActionInferenceAugmentation(
             case "connect":
                 await tCodeService.Connect();
                 await session.SendSecretAsync(
-                    $"Connected to TCode device via {tCodeService.GetSelectedDevice().ConnectionType}.",
+                    tCodeService.IsConnected()
+                        ? $"Connected to TCode device via {tCodeService.GetSelectedDevice().ConnectionType}."
+                        : $"Could not connect to the TCode device via {tCodeService.GetSelectedDevice().ConnectionType}.",
                     cancellationToken: cancellationToken
                 );
-                // TODO: push an updated ClientUpdateContextMessage if/when the session API
-                // exposes a context-update method; RegisterChatContext() covers activation-time state.
+                // Push the updated device state so the AI knows the real outcome.
+                await PushContextAsync(cancellationToken);
                 await session.TriggerReplyAsync(cancellationToken);
                 return true;
                 
@@ -95,6 +97,7 @@ public class TCodeActionInferenceAugmentation(
                     "Disconnected from TCode device.",
                     cancellationToken: cancellationToken
                 );
+                await PushContextAsync(cancellationToken);
                 await session.TriggerReplyAsync(cancellationToken);
                 return true;
                 
@@ -112,6 +115,46 @@ public class TCodeActionInferenceAugmentation(
         }
     }
     
+    /// <summary>
+    /// Push the current device state (context + available actions) to the session,
+    /// so the AI's view of the device stays in sync after connect/disconnect.
+    /// </summary>
+    private async Task PushContextAsync(CancellationToken cancellationToken)
+    {
+        var isConnected = tCodeService.IsConnected();
+        var selectedDevice = tCodeService.GetSelectedDevice();
+        var status = isConnected ? "connected" : "disconnected";
+
+        try
+        {
+            await session.SetContexts(
+                TCodeConstants.ContextKey,
+                [
+                    new()
+                    {
+                        Name = status,
+                        Text = $"{{{{ user }}}}{{{{ char }}}} TCode device ({selectedDevice.Name}) is {status}."
+                    }
+                ],
+                cancellationToken
+            );
+            await session.SetActions(
+                TCodeConstants.ContextKey,
+                GetConnectedStatusActions(isConnected, selectedDevice),
+                cancellationToken
+            );
+            logger.LogInformation(
+                "Pushed updated TCode context ({Status}) for session {SessionId}",
+                status,
+                session.SessionId
+            );
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to push updated TCode context for session {SessionId}", session.SessionId);
+        }
+    }
+
     /// <summary>
     /// Get available actions based on connection status
     /// This mirrors the Provider App's GetConnectedStatusActions method

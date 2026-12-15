@@ -18,6 +18,12 @@ public class TCodeService
     private Task? _updateTCodeTask;
     private bool _isInitialized;
 
+    /// <summary>
+    /// Raised when the device connection state changes. Chat augmentations use
+    /// this to keep the AI informed of the real device state.
+    /// </summary>
+    public event EventHandler? StateChanged;
+
     public TCodeService(ILogger<TCodeService> logger)
     {
         _logger = logger;
@@ -68,7 +74,6 @@ public class TCodeService
         {
             await _connectionHandler.Connect(_selectedDevice.ConnectionType, _selectedDevice.NetworkAddress, _selectedDevice.NetworkPort);
         }
-        await Task.Delay(10);
     }
 
     /// <summary>
@@ -185,6 +190,17 @@ public class TCodeService
     public bool IsConnected() => _connectionHandler.IsConnected();
 
     /// <summary>
+    /// Build a human-readable description of the current device state.
+    /// Used as tool results and context so the AI always knows the real state.
+    /// </summary>
+    public string DescribeDeviceState()
+    {
+        var device = GetSelectedDevice();
+        var status = IsConnected() ? "connected" : "disconnected";
+        return $"TCode device ({device.Name}, {device.ConnectionType}) is {status}.";
+    }
+
+    /// <summary>
     /// Get the currently selected device
     /// </summary>
     public UserDevice GetSelectedDevice() => _selectedDevice;
@@ -192,6 +208,7 @@ public class TCodeService
     private void OnConnectionChange(object? sender, ConnectionEventArgs e)
     {
         _logger.LogInformation("Connection for {Type} changed to: {State}", e.Type, e.State);
+        StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void InitSettings(Device device, UserDevice userDevice)
