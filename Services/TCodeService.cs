@@ -182,6 +182,37 @@ public class TCodeService
     }
 
     /// <summary>
+    /// Apply a manual stroke pattern (range/position/speed percentages) directly
+    /// to all enabled motion channels, bypassing the AI. Used by the /tcode pattern
+    /// manual command.
+    /// </summary>
+    public void HandlePattern(int range, int position, int speed)
+    {
+        _logger.LogInformation("Handling manual pattern: range {Range}, position {Position}, speed {Speed}",
+            range, position, speed);
+
+        var arguments = new Dictionary<string, string>();
+        foreach (var channelKV in _device.ChannelsMap)
+        {
+            var channel = channelKV.Value;
+            if (!channel.Enabled || channel.IsSwitch)
+                continue;
+
+            arguments[channel.RangeName] = range.ToString();
+            arguments[channel.PositionName] = position.ToString();
+            arguments[channel.SpeedName] = speed.ToString();
+        }
+
+        if (arguments.Count == 0)
+        {
+            _logger.LogWarning("Manual pattern requested but no enabled motion channels");
+            return;
+        }
+
+        HandleStroke(arguments);
+    }
+
+    /// <summary>
     /// Stop all channels
     /// </summary>
     public void HandleStop()

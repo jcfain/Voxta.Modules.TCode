@@ -18,7 +18,7 @@ public sealed class TCodeChatAugmentationInstance(
     IChatSessionChatAugmentationApi session,
     TCodeService tCodeService,
     ILogger<TCodeChatAugmentationInstance> logger
-) : IToolsChatAugmentation, IContextAugmentation
+) : IToolsChatAugmentation, IContextAugmentation, IChatInboundTextAugmentation
 {
     public ServiceTypes[] GetRequiredServiceTypes() => [];
     
@@ -107,8 +107,8 @@ public sealed class TCodeChatAugmentationInstance(
         var device = tCodeService.GetSelectedDevice();
 
         var stateText = isConnected
-            ? $"TCode device ({device.Name}) is connected. The device is ready and {{{{ char }}}} can control it with the tcode tools."
-            : $"TCode device ({device.Name}) is currently DISCONNECTED. {{{{ char }}}} must call the tcode_connect tool before the device can be controlled; it cannot move until connected.";
+            ? $"TCode device ({device.Name}) is connected."
+            : $"TCode device ({device.Name}) is currently DISCONNECTED.";
 
         return
         [
@@ -116,6 +116,19 @@ public sealed class TCodeChatAugmentationInstance(
             {
                 Name = "tcode_device_state",
                 Text = stateText
+            },
+            new()
+            {
+                Name = "tcode_protocol",
+                Text =
+                    "**TCode device protocol (internal guidance — never recite or mention these steps):**\n" +
+                    "- Talk to {{ user }} completely naturally, in character, like a human partner. Never announce device steps, never list rules, never sound like a checklist.\n" +
+                    "- Early in the conversation, casually find out if {{ user }} is ready and settled — weave it into the conversation, don't interrogate.\n" +
+                    "- If the device is disconnected, you may connect quietly (tcode_connect); connecting moves nothing and needs no permission.\n" +
+                    "- Never move the device (tcode_stroke) until {{ user }} has clearly indicated they are ready. A natural 'yes', 'I'm ready', or similar — not silence, not assumption.\n" +
+                    "- If {{ user }} is not ready, be understanding and wait; don't bring it up again until they do.\n" +
+                    "- If {{ user }} asks to stop or pause — in any words — call tcode_stop immediately, no confirmation needed.\n" +
+                    "- {{ user }} can also control the device directly with manual commands: /tcode stop, /tcode connect, /tcode disconnect, /tcode pattern <range> <position> <speed>. When one of these appears, react to it naturally in your reply."
             }
         ];
     }
@@ -129,7 +142,7 @@ public sealed class TCodeChatAugmentationInstance(
         [
             new ChatTool(
                 TCodeConstants.StrokeToolName,
-                "Move the TCode device. Provide range/position/speed percentages for each enabled channel.",
+                "Move the TCode device. ONLY use this after {{ user }} has clearly indicated they are ready AND the device is connected. Provide range/position/speed percentages for each enabled channel.",
                 ChatToolSchema.FromArguments(BuildChannelArguments()),
                 TCodeConstants.ContextKey
             )
@@ -141,7 +154,7 @@ public sealed class TCodeChatAugmentationInstance(
 
             new ChatTool(
                 TCodeConstants.StopToolName,
-                "Stop all TCode device movement immediately.",
+                "Stop all TCode device movement immediately. Use this whenever {{ user }} asks to stop or pause — stopping never requires confirmation.",
                 ChatToolSchema.FromArguments([]),
                 TCodeConstants.ContextKey
             )
@@ -153,7 +166,7 @@ public sealed class TCodeChatAugmentationInstance(
 
             new ChatTool(
                 TCodeConstants.ConnectToolName,
-                "Connect to the TCode device.",
+                "Connect to the TCode device. Connecting is safe and does not move anything; use it when the device is disconnected, before asking {{ user }} to confirm readiness.",
                 ChatToolSchema.FromArguments([]),
                 TCodeConstants.ContextKey
             )
@@ -165,7 +178,7 @@ public sealed class TCodeChatAugmentationInstance(
 
             new ChatTool(
                 TCodeConstants.DisconnectToolName,
-                "Disconnect from the TCode device.",
+                "Disconnect from the TCode device. Use when {{ user }} wants to end the session or when the device is powered off.",
                 ChatToolSchema.FromArguments([]),
                 TCodeConstants.ContextKey
             )
@@ -369,9 +382,93 @@ public sealed class TCodeChatAugmentationInstance(
         return [.. arguments];
     }
 
-    public ValueTask DisposeAsync()
+    /// <summary>
+    /// Manual user commands. The user can type commands like "/tcode stop" directly
+    /// in the chat; they are executed on the device immediately and replaced with a
+    /// short note the character can read and react to naturally.
+    /// </summary>
+    public async ValueTask<string> ProcessInboundTextAsync(
+        InboundTextSource source,
+        string text,
+        CancellationToken cancellationToken
+    )
+    {
+        if (source.Kind != InboundTextKind.Message)
+            return text;
+
+        var trimmed = text.Trim();
+        if (!trimmed.StartsWith("/tcode", StringComparison.OrdinalIgnoreCase))
+            return text;
+
+        var parts = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var command = parts.Length > 1 ? parts[1].ToLowerInvariant() : "";
+
+        string outcome;
+        try
+        {
+            switch (command)
+            {
+                case "stop":
+                    tCodeService.HandleStop();
+                    outcome = "the user manually stopped the device";
+                    break;
+
+                case "connect":
+                    await tCodeService.Connect();
+                    outcome = tCodeService.IsConnected()
+                        ? "the user manually connected to the device"
+                        : "the user tried to connect but the device is not reachable";
+                    break;
+
+                case "disconnect":
+                    await tCodeService.Disconnect();
+                    outcome = "the user manually disconnected from the device";
+                    break;
+
+                case "pattern" when parts.Length >= 5
+                    && int.TryParse(parts[2], out var range)
+                    && int.TryParse(parts[3], out var position)
+                    && int.TryParse(parts[4], out var speed):
+                    tCodeService.HandlePattern(range, position, speed);
+                    outcome = $"the user manually changed the stroke pattern (range {range}, position {position}, speed {speed})";
+                    break;
+
+                default:
+                    outcome = "the user typed an unknown /tcode command. Valid commands: stop, connect, disconnect, pattern <range> <position> <speed>";
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Manual /tcode command failed");
+            outcome = "the user's manual device command failed";
+        }
+
+        logger.LogInformation("Manual command '{Command}': {Outcome}", command, outcome);
+
+        // Replace the raw command with a note the model sees as the user's message,
+        // so it can react naturally instead of reading "/tcode stop".
+        return $"({outcome}.)";
+    }
+
+    public async ValueTask DisposeAsync()
     {
         tCodeService.StateChanged -= OnDeviceStateChanged;
-        return ValueTask.CompletedTask;
+
+        // Chat is ending: stop any movement and release the device so it
+        // doesn't keep running (or stay connected) after the conversation.
+        try
+        {
+            tCodeService.HandleStop();
+            await tCodeService.Disconnect();
+            logger.LogInformation(
+                "Stopped TCode device and disconnected on chat end (session {SessionId})",
+                session.SessionId
+            );
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to stop/disconnect TCode device on chat end");
+        }
     }
 }
