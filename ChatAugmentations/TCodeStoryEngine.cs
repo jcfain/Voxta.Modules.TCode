@@ -24,9 +24,13 @@ public sealed class TCodeStoryEngine(
     ILogger logger
 )
 {
-    /// <summary>Randomized pause between a finished chunk and the next prompt.</summary>
-    public const int MinPauseSeconds = 10;
-    public const int MaxPauseSeconds = 30;
+    /// <summary>
+    /// Pause between a finished chunk and the next prompt. Kept deliberately
+    /// tiny: the next chunk should kick off almost immediately after the
+    /// previous one finishes being spoken.
+    /// </summary>
+    public const int MinPauseSeconds = 1;
+    public const int MaxPauseSeconds = 3;
 
     /// <summary>
     /// Safety net: if no completion events arrive (e.g. the client delivers

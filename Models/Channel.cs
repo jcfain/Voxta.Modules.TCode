@@ -36,11 +36,13 @@ namespace Voxta.Modules.TCode.Models
     {
         public static bool UseStreaming = false;
         public static readonly string SpeedDescription = "**Channel Parameter Speed:** When {{{{char}}}} wants to change the rate of the {0}. Higher numbers is a more intense {0}. The value 0 means stop the {0} where it currently is. It can be a number {1}-{2}.";
-        public static readonly string RangeDescription = "**Channel Parameter Range:** The oscillation range of the {0}. It can be a number {1}-{2}. If the range is 0, the device channel will move to the position at the speed and stay until other wise requested.";
-        public static readonly string PositionDescription = "**Channel Parameter Position:** The offset center position of the {0} range. This value will oscillate in the specified range if the speed is greater than 0. It can be a number {1}-{2}.";
+        public static readonly string RangeDescription = "**Channel Parameter Range:** The oscillation range of the {0} — how far it sweeps back and forth around the position. It can be a number {1}-{2}. A range of 0 means NO oscillation: the {0} simply moves to the position and holds there (this is how you hold the {0} at a specific spot).";
+        public static readonly string PositionDescription = "**Channel Parameter Position:** The center position of the {0} range — where the {0} sits when it is not oscillating, and the midpoint it sweeps around when it is. It can be a number {1}-{2}. Set a high position to hold the {0} toward one end, a low position toward the other.";
         public static readonly string SpeedName = "{0}Speed";
         public static readonly string RangeName = "{0}Range";
         public static readonly string PositionName= "{0}Position";
+        public static readonly string PhaseName = "{0}Phase";
+        public static readonly string PhaseDescription = "**Channel Parameter Phase:** 0 = the {0} runs on its own speed, independent of the stroke (its Speed parameter applies). Any other value locks the {0} to the stroke's rhythm — its Speed is then ignored and the phase value is where its oscillation sits relative to the stroke's cycle: 25 = a quarter cycle behind, 50 = exactly opposite (peaks when the stroke is at its middle), 75 = three quarters behind. It can be a number 0-100.";
         public static readonly int TCodeMin = 0;
         public static readonly int TCodeMax = 9999;
         public static readonly Channel Stroke = new()
@@ -49,9 +51,9 @@ namespace Voxta.Modules.TCode.Models
             FullName = "stroke", 
             SpeedPercentage = Tuple.Create(0, 100),
             PositionPercentage = Tuple.Create(10, 90), 
-            PositionDescription = "**Channel Parameter Position:** Back and forth linear movment along the shaft of the penis. The offset of the {0} range. Where higher numbers is the head or tip of the penis and lower numbers is the base of the penis. It can be a number {1}-{2}. If the range is 0, the device channel will move to the position at the speed and stay until other wise requested.",
+            PositionDescription = "**Channel Parameter Position:** Back and forth linear movment along the shaft of the penis. The offset of the {0} range. Where higher numbers is the head or tip of the penis and lower numbers is the base of the penis. It can be a number {1}-{2}. This is also where the stroke sits when the range is 0 (held at a spot) — a high position holds it near the head/tip, a low position near the base.",
             RangePercentage = Tuple.Create(0, 100), 
-            RangeDescription = "**Channel Parameter Range:** The oscillation range of the {0}. When {{{{char}}}} wants to stroke the penis of {{{{user}}}}. This value is how long the stroke is. Larger numbers, the longer the stroke. This value is relative to the position value. It can be a number {1}-{2}."
+            RangeDescription = "**Channel Parameter Range:** The oscillation range of the {0}. When {{{{char}}}} wants to stroke the penis of {{{{user}}}}. This value is how long the stroke is. Larger numbers, the longer the stroke. This value is relative to the position value. It can be a number {1}-{2}. A range of 0 means NO stroking: the {0} simply moves to the position and holds there — use this to hold the stroke at a specific spot (e.g. held at the top) while other channels move.",
         };
         public static readonly Channel Surge = new()
         {
@@ -61,7 +63,7 @@ namespace Voxta.Modules.TCode.Models
             PositionPercentage = Tuple.Create(10, 90),
             PositionDescription = "**Channel Parameter Position:** Up and down linear movement purpendicular relative to the users penis orientation. The offset center position of the {0} range. This value will oscillate in the specified range if the speed is greater than 0. The larger the number, the farther away from {{{{user}}}} head the device will go. It can be a number {1}-{2}.",
             RangePercentage = Tuple.Create(0, 100),
-            RangeDescription = "**Channel Parameter Range:** The oscillation range of the {0}. This value moves the stoker away and toward {{{{ user }}}} in a latteral motion. It can be a number {1}-{2}. If the range is 0, the device channel will move to the position at the speed and stay until other wise requested."
+            RangeDescription = "**Channel Parameter Range:** The oscillation range of the {0}. This value moves the stoker away and toward {{{{ user }}}} in a latteral motion. It can be a number {1}-{2}. A range of 0 means NO oscillation: the channel simply moves to the position and holds there (this is how you hold it at a specific spot)."
         };
         public static readonly Channel Sway = new()
         {
@@ -71,7 +73,7 @@ namespace Voxta.Modules.TCode.Models
             PositionPercentage = Tuple.Create(10, 90),
             PositionDescription = "**Channel Parameter Position:** Left and right linear movement purpendicular relative to the users penis orientation. The offset center position of the {0} range. This value will oscillate in the specified range if the speed is greater than 0. The larger the number, the farther to the left of {{{{user}}}} of users face the device will go. It can be a number {1}-{2}.",
             RangePercentage = Tuple.Create(0, 100),
-            RangeDescription = "**Channel Parameter Range:** The oscillation range of the {0}. This value moves side to side in a latteral motion. It can be a number {1}-{2}. If the range is 0, the device channel will move to the position at the speed and stay until other wise requested."
+            RangeDescription = "**Channel Parameter Range:** The oscillation range of the {0}. This value moves side to side in a latteral motion. It can be a number {1}-{2}. A range of 0 means NO oscillation: the channel simply moves to the position and holds there (this is how you hold it at a specific spot)."
         };
         public static readonly Channel Twist = new()
         {
@@ -80,7 +82,7 @@ namespace Voxta.Modules.TCode.Models
             SpeedPercentage = Tuple.Create(0, 100),
             PositionPercentage = Tuple.Create(10, 90),
             RangePercentage = Tuple.Create(0, 100),
-            RangeDescription = "**Channel Parameter Range:** Rotation movement yaw around the shaft of the penis. The range of the {0}. This value moves around or yaw in a rotating motion. It can be a number {1}-{2}. If the range is 0, the device channel will move to the position at the speed and stay until other wise requested."
+            RangeDescription = "**Channel Parameter Range:** Rotation movement yaw around the shaft of the penis. The range of the {0}. This value moves around or yaw in a rotating motion. It can be a number {1}-{2}. A range of 0 means NO oscillation: the channel simply moves to the position and holds there (this is how you hold it at a specific spot)."
         };
         public static readonly Channel Roll = new()
         {
@@ -89,7 +91,7 @@ namespace Voxta.Modules.TCode.Models
             SpeedPercentage = Tuple.Create(0, 100),
             PositionPercentage = Tuple.Create(10, 90),
             RangePercentage = Tuple.Create(0, 100),
-            RangeDescription = "**Channel Parameter Range:** Left and right rotation movement. The range of the {0}. This value rocks side to side in a rotating motion. It can be a number {1}-{2}. If the range is 0, the device channel will move to the position at the speed and stay until other wise requested."
+            RangeDescription = "**Channel Parameter Range:** Left and right rotation movement. The range of the {0}. This value rocks side to side in a rotating motion. It can be a number {1}-{2}. A range of 0 means NO oscillation: the channel simply moves to the position and holds there (this is how you hold it at a specific spot)."
         };
         public static readonly Channel Pitch = new()
         {
@@ -98,7 +100,7 @@ namespace Voxta.Modules.TCode.Models
             SpeedPercentage = Tuple.Create(0, 100),
             PositionPercentage = Tuple.Create(10, 90),
             RangePercentage = Tuple.Create(0, 100),
-            RangeDescription = "**Channel Parameter Range:** Rotation movement leaning toward and from the users head. The range of the {0}. This value rocks toward and away in a rotating motion. It can be a number {1}-{2}. If the range is 0, the device channel will move to the position at the speed and stay until other wise requested."
+            RangeDescription = "**Channel Parameter Range:** Rotation movement leaning toward and from the users head. The range of the {0}. This value rocks toward and away in a rotating motion. It can be a number {1}-{2}. A range of 0 means NO oscillation: the channel simply moves to the position and holds there (this is how you hold it at a specific spot)."
         };
         public static readonly Channel Suck = new()
         {
@@ -172,6 +174,21 @@ namespace Voxta.Modules.TCode.Models
         public string RangeName {get { return string.Format(ChannelDefault.RangeName, FullName); }}
         public string  PositionName {get { return string.Format(ChannelDefault.PositionName, FullName); }}
         public string  SpeedName {get { return string.Format(ChannelDefault.SpeedName, FullName); }}
+        public string PhaseName {get { return string.Format(ChannelDefault.PhaseName, FullName); }}
+        public Tuple<int, int>? PhasePercentage {get;set;} = Tuple.Create(0, 100);
+        public string PhaseDescription
+        {
+            get
+            {
+                if(m_phaseDescription.Length == 0)
+                    m_phaseDescription = string.Format(ChannelDefault.PhaseDescription, FullName);
+                return m_phaseDescription;
+            }
+            set
+            {
+                m_phaseDescription = string.Format(value, FullName);
+            }
+        }
         public string RangeDescription 
         { 
             get
@@ -219,12 +236,19 @@ namespace Voxta.Modules.TCode.Models
         public float Timer = 0;
         public float LastTimer = 0;
         public bool AtTop = false;
+        /// <summary>
+        /// Phase offset of this channel's oscillation relative to the stroke
+        /// backbone, as a 0-1 fraction (0 = in sync, 0.5 = exactly opposite).
+        /// Set from the AI/manual "phase" parameter; consumed by UpdateTCode.
+        /// </summary>
+        public float Phase = 0;
         public int Min = 0;
         public int Max = 9999;
         public string LastTCode = "";
         private string m_rangeDescription = "";
         private string m_positionDescription = "";
         private string m_speedDescription = "";
+        private string m_phaseDescription = "";
         private readonly Mutex mutex = new();
         public bool Lock()
         {

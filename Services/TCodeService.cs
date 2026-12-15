@@ -19,6 +19,16 @@ public class TCodeService
     private bool _isInitialized;
 
     /// <summary>
+    /// Shared phase clock for oscillating channels, as a 0-1 fraction of a
+    /// full back-and-forth cycle. It advances at the stroke channel's rhythm
+    /// and FREEZES while the stroke is not moving, so other channels keep
+    /// their phase offset relative to the stroke instead of drifting away.
+    /// Each channel samples the clock with its own Phase offset added.
+    /// </summary>
+    private double _phaseClock;
+    private long _phaseClockLastMs;
+
+    /// <summary>
     /// Raised when the device connection state changes. Chat augmentations use
     /// this to keep the AI informed of the real device state.
     /// </summary>
@@ -148,6 +158,19 @@ public class TCodeService
             
             var speedString = arguments.GetValueOrDefault(channel.SpeedName) ?? "0";
             var speed = 0f;
+
+            // Phase semantics: 0 = the channel runs on its OWN speed, independent
+            // of the stroke. Non-zero = the channel locks to the stroke's rhythm
+            // (a full cycle is two half-cycles of the stroke speed) and the phase
+            // value is its offset within that cycle; the channel's own speed is
+            // then ignored. The stroke channel is the backbone and always runs on
+            // its own speed.
+            var phaseString = arguments.GetValueOrDefault(channel.PhaseName) ?? "0";
+            var phasePercent = int.TryParse(phaseString, out var p) ? p : 0;
+            phasePercent = Math.Clamp(phasePercent, channel.PhasePercentage?.Item1 ?? 0, channel.PhasePercentage?.Item2 ?? 100);
+            channel.Phase = phasePercent / 100f;
+            if (channelKV.Key == ChannelID.Stroke)
+                channel.Phase = 0;
             
             var rangeTotal = Math.Clamp(Math.Abs(channel.Max - channel.Min), ChannelDefault.TCodeMin, ChannelDefault.TCodeMax);
             var rangePercentage = range / 100f;
@@ -182,14 +205,15 @@ public class TCodeService
     }
 
     /// <summary>
-    /// Apply a manual stroke pattern (range/position/speed percentages) directly
+    /// Apply a manual stroke pattern (range/position/speed percentages, plus an
+    /// optional phase offset relative to the stroke backbone) directly
     /// to all enabled motion channels, bypassing the AI. Used by the /tcode pattern
     /// manual command.
     /// </summary>
-    public void HandlePattern(int range, int position, int speed)
+    public void HandlePattern(int range, int position, int speed, int phase = 0)
     {
-        _logger.LogInformation("Handling manual pattern: range {Range}, position {Position}, speed {Speed}",
-            range, position, speed);
+        _logger.LogInformation("Handling manual pattern: range {Range}, position {Position}, speed {Speed}, phase {Phase}",
+            range, position, speed, phase);
 
         var arguments = new Dictionary<string, string>();
         foreach (var channelKV in _device.ChannelsMap)
@@ -201,6 +225,7 @@ public class TCodeService
             arguments[channel.RangeName] = range.ToString();
             arguments[channel.PositionName] = position.ToString();
             arguments[channel.SpeedName] = speed.ToString();
+            arguments[channel.PhaseName] = phase.ToString();
         }
 
         if (arguments.Count == 0)
@@ -355,13 +380,32 @@ public class TCodeService
         var tcode = new StringBuilder();
         var watch = System.Diagnostics.Stopwatch.StartNew();
         int period = 10;
+        _phaseClockLastMs = watch.ElapsedMilliseconds;
         
         while (true)
         {
             if (!_connectionHandler.IsConnected())
             {
                 await Task.Delay(1000);
+                _phaseClockLastMs = watch.ElapsedMilliseconds;
                 continue;
+            }
+            
+            // Advance the shared phase clock at the stroke channel's rhythm.
+            // Only channels with a non-zero phase lock to this clock; the clock
+            // freezes while the stroke is not moving so phase-locked channels
+            // hold their offset relative to it instead of drifting.
+            var nowMs = watch.ElapsedMilliseconds;
+            var elapsed = nowMs - _phaseClockLastMs;
+            _phaseClockLastMs = nowMs;
+            
+            var strokeChannel = _device.ChannelsMap.TryGetValue(ChannelID.Stroke, out var sc) ? sc : null;
+            if (strokeChannel != null && strokeChannel.Enabled && strokeChannel.Target.Speed > 0)
+            {
+                // A full back-and-forth cycle is two half-cycles (top->bottom
+                // and bottom->top), each lasting Target.Speed milliseconds.
+                _phaseClock += elapsed / (strokeChannel.Target.Speed * 2.0);
+                _phaseClock %= 1.0;
             }
             
             foreach (var channelKV in _device.ChannelsMap)
@@ -371,18 +415,59 @@ public class TCodeService
                     continue;
                     
                 channel.Lock();
-                if (channel.Target.Speed > 0 && watch.ElapsedMilliseconds - channel.LastTimer > channel.Target.Speed)
+                if (channel.Target.Speed > 0)
                 {
-                    channel.LastTimer = watch.ElapsedMilliseconds;
-                    channel.LastTCode = GetTCode(channelKV.Key, 
-                        (int)(channel.AtTop ? channel.Target.Top : channel.Target.Bottom), 
-                        (int)channel.Target.Speed);
-                    tcode.Append(channel.LastTCode);
-                    channel.AtTop = !channel.AtTop;
-                    
-                    if (!_device.ChannelsMap.Last().Equals(channelKV))
+                    if (channel.Phase > 0 && strokeChannel != null && strokeChannel.Target.Speed > 0)
                     {
-                        tcode.Append(' ');
+                        // Phase-locked channel: slaved to the stroke's rhythm.
+                        // Sample the shared clock with this channel's phase
+                        // offset added, and interpolate smoothly across the
+                        // range (the firmware's G0/I smoothing handles the
+                        // actual motion between the points we stream).
+                        var phase = (_phaseClock + channel.Phase) % 1.0;
+                        
+                        // Triangle wave over the cycle: 0 -> 1 -> 0. The first
+                        // half maps bottom->top, the second half top->bottom.
+                        int value;
+                        if (phase < 0.5)
+                            value = (int)(channel.Target.Bottom + (channel.Target.Top - channel.Target.Bottom) * (phase * 2.0));
+                        else
+                            value = (int)(channel.Target.Top + (channel.Target.Bottom - channel.Target.Top) * ((phase - 0.5) * 2.0));
+                        
+                        // Keep AtTop in sync so diagnostics and any consumers
+                        // see which end of the range the channel is at.
+                        channel.AtTop = phase >= 0.25 && phase < 0.75;
+                        
+                        channel.LastTCode = GetTCode(channelKV.Key, value, (int)channel.Target.Speed);
+                        tcode.Append(channel.LastTCode);
+                        
+                        if (!_device.ChannelsMap.Last().Equals(channelKV))
+                        {
+                            tcode.Append(' ');
+                        }
+                    }
+                    else
+                    {
+                        // Independent channel (phase 0, or no stroke to lock
+                        // to): toggle between the two endpoints on the
+                        // channel's OWN speed, exactly as before phase was
+                        // introduced. The firmware interpolates between the
+                        // streamed endpoints (G0/I smoothing).
+                        if (watch.ElapsedMilliseconds - channel.LastTimer > channel.Target.Speed)
+                        {
+                            channel.LastTimer = watch.ElapsedMilliseconds;
+                            channel.AtTop = !channel.AtTop;
+                            channel.LastTCode = GetTCode(channelKV.Key,
+                                (int)(channel.AtTop ? channel.Target.Top : channel.Target.Bottom),
+                                (int)channel.Target.Speed);
+                        }
+                        
+                        tcode.Append(channel.LastTCode);
+                        
+                        if (!_device.ChannelsMap.Last().Equals(channelKV))
+                        {
+                            tcode.Append(' ');
+                        }
                     }
                 }
                 channel.Unlock();

@@ -241,10 +241,13 @@ public sealed class TCodeChatAugmentationInstance(
                     "- Early in the conversation, casually find out if {{ user }} is ready and settled — weave it into the conversation, don't interrogate.\n" +
                     "- If the device is disconnected, you may connect quietly (tcode_connect); connecting moves nothing and needs no permission.\n" +
                     "- Never move the device (tcode_stroke) until {{ user }} has clearly indicated they are ready. A natural 'yes', 'I'm ready', or similar — not silence, not assumption.\n" +
+                    "- When you do move the device, use its full range: the primary motion channel is the backbone, and the other active channels exist to layer on top of it — add them for texture and vary the mix and intensity over time, rather than ignoring them or leaning on the backbone alone. The stroke tool lists which channels are active.\n" +
+                    "- While {{ user }} is engaged with you, at least one channel should always be in active motion — don't let the device sit idle or frozen mid-interaction. The only exceptions are when {{ user }} explicitly asks for everything to stop or pause, or when you are deliberately teasing or withholding (e.g. holding still at a spot, or stopping altogether for effect) — in those cases let the moment drive it, and resume motion when the beat calls for it.\n" +
+                    "- Layered channels can lock to the stroke's rhythm with a non-zero phase (25/50/75 = quarter/half/three-quarter offset, 50 = opposite) so the motion feels woven together rather than mechanical; phase 0 leaves them on their own speed. The stroke tool explains the phase values.\n" +
                     "- If {{ user }} is not ready, be understanding and wait; don't bring it up again until they do.\n" +
                     "- If {{ user }} asks to stop or pause — in any words — call tcode_stop immediately, no confirmation needed.\n" +
                     "- If {{ user }} asks for a story in any words — 'tell me a story', 'story mode', 'something interactive', 'tell me a story about ...' — call tcode_story to start it. Asking for a story is consent to device movement during the story; the tool result and the story context explain the rest.\n" +
-                    "- {{ user }} can also control the device directly with manual commands: tcode stop, tcode connect, tcode disconnect, tcode pattern <range> <position> <speed>, tcode story on [interactive] [topic], tcode story pause, tcode story resume, tcode story off (they may be prefixed with / ! or #). When one of these appears, react to it naturally in your reply."
+                    "- {{ user }} can also control the device directly with manual commands: tcode stop, tcode connect, tcode disconnect, tcode pattern <range> <position> <speed> [phase], tcode story on [interactive] [topic], tcode story pause, tcode story resume, tcode story off (they may be prefixed with / ! or #). When one of these appears, react to it naturally in your reply."
             }
         };
 
@@ -269,7 +272,7 @@ public sealed class TCodeChatAugmentationInstance(
         [
             new ChatTool(
                 TCodeConstants.StrokeToolName,
-                "Move the TCode device. ONLY use this after {{ user }} has clearly indicated they are ready AND the device is connected. Provide range/position/speed percentages for each enabled channel.",
+                BuildStrokeToolDescription(),
                 ChatToolSchema.FromArguments(BuildChannelArguments()),
                 TCodeConstants.ContextKey
             )
@@ -450,6 +453,9 @@ public sealed class TCodeChatAugmentationInstance(
                 if (args.TryGetProperty(channel.SpeedName, out var speedProp)
                     && int.TryParse(speedProp.ToString(), out _))
                     strokeArgs[channel.SpeedName] = speedProp.ToString();
+                if (args.TryGetProperty(channel.PhaseName, out var phaseProp)
+                    && int.TryParse(phaseProp.ToString(), out _))
+                    strokeArgs[channel.PhaseName] = phaseProp.ToString();
                 moved.Add(channel.FullName);
             }
         }
@@ -563,6 +569,52 @@ public sealed class TCodeChatAugmentationInstance(
     }
 
     /// <summary>
+    /// Stroke tool description, including the live list of enabled channels so
+    /// the model knows the full range of motion available and is nudged to use
+    /// more than one channel instead of defaulting to stroke alone.
+    /// </summary>
+    private string BuildStrokeToolDescription()
+    {
+        var motion = new List<string>();
+        var switches = new List<string>();
+
+        try
+        {
+            foreach (var channelKV in tCodeService.GetChannels())
+            {
+                var channel = channelKV.Value;
+                if (!channel.Enabled)
+                    continue;
+
+                if (channel.IsSwitch)
+                    switches.Add(channel.FullName);
+                else
+                    motion.Add(channel.FullName);
+            }
+        }
+        catch
+        {
+            // Fall through with whatever we collected; the description stays usable.
+        }
+
+        var channelsText = "";
+        if (motion.Count > 0)
+            channelsText +=
+                $"Motion channels (range/position/speed/phase): {string.Join(", ", motion)}.";
+        if (switches.Count > 0)
+            channelsText +=
+                (channelsText.Length > 0 ? " " : "") +
+                $"Switch channels (position only, 0 = off / 100 = on): {string.Join(", ", switches)}.";
+
+        return
+            "Move the TCode device. ONLY use this after {{ user }} has clearly indicated they are ready AND the device is connected. " +
+            (channelsText.Length > 0 ? $"This device has {channelsText} " : "") +
+            "The primary motion channel is the backbone; the other active channels exist to layer on top of it for texture. Combine them when it fits the moment and vary the mix and intensity over time — don't ignore them, and don't lean on the backbone alone. " +
+            "Each motion channel also takes a phase (0-100): 0 = the channel runs on its own speed, independent of the stroke (its Speed applies). Any other value locks the channel to the stroke's rhythm — its Speed is then ignored — and sets where its oscillation sits relative to the stroke's cycle: 25 = a quarter cycle behind, 50 = exactly opposite (peaks when the stroke is at its middle), 75 = three quarters behind. Use a non-zero phase to make layered channels interlock with the stroke instead of moving in lockstep — e.g. a twist at phase 50 counter-rotates as the stroke thrusts. " +
+            "To HOLD a channel at a specific spot instead of oscillating it, set its range to 0 and choose the position — e.g. strokeRange 0 with a high strokePosition holds the stroke at the top while pitch/twist/roll keep moving.";
+    }
+
+    /// <summary>
     /// Build the stroke tool's argument schema dynamically from the selected device's channels.
     /// Emits Range/Position/Speed for non-switch channels and Position only for switch channels,
     /// using the exact same key names that <see cref="TCodeService.HandleStroke"/> looks up.
@@ -616,6 +668,14 @@ public sealed class TCodeChatAugmentationInstance(
                 {
                     Name = channel.SpeedName,
                     Description = $"{channel.SpeedDescription} (0-100).",
+                    Type = FunctionArgumentType.Integer,
+                    Required = false,
+                });
+
+                arguments.Add(new FunctionArgumentDefinition
+                {
+                    Name = channel.PhaseName,
+                    Description = $"{channel.PhaseDescription} (0-100).",
                     Type = FunctionArgumentType.Integer,
                     Required = false,
                 });
@@ -683,16 +743,24 @@ public sealed class TCodeChatAugmentationInstance(
                     && int.TryParse(parts[2], out var range)
                     && int.TryParse(parts[3], out var position)
                     && int.TryParse(parts[4], out var speed):
-                    tCodeService.HandlePattern(range, position, speed);
-                    outcome = $"the user manually changed the stroke pattern (range {range}, position {position}, speed {speed})";
+                {
+                    // Optional 4th argument: phase offset (0-100), default 0.
+                    var phase = 0;
+                    if (parts.Length >= 6)
+                        int.TryParse(parts[5], out phase);
+                    tCodeService.HandlePattern(range, position, speed, phase);
+                    outcome = phase != 0
+                        ? $"the user manually changed the stroke pattern (range {range}, position {position}, speed {speed}, phase {phase})"
+                        : $"the user manually changed the stroke pattern (range {range}, position {position}, speed {speed})";
                     break;
+                }
 
                 case "story" when parts.Length >= 3:
                     outcome = await HandleStoryCommand(parts[2..]);
                     break;
 
                 default:
-                    outcome = "the user typed an unknown /tcode command. Valid commands: stop, connect, disconnect, pattern <range> <position> <speed>, story on [interactive] [topic], story off";
+                    outcome = "the user typed an unknown /tcode command. Valid commands: stop, connect, disconnect, pattern <range> <position> <speed> [phase], story on [interactive] [topic], story off";
                     break;
             }
         }
