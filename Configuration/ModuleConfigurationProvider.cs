@@ -101,10 +101,14 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
                 {
                     Name = prop + "Min",
                     Label = label + " minimum",
-                    Text = $"Lowest value the {lower} channel may reach.",
+                    Text = $"Lowest value the {lower} channel may reach. The slider stops at the current maximum, so the minimum can never be dragged above it.",
                     DefaultValue = ChannelDefault.TCodeMin,
                     Min = ChannelDefault.TCodeMin,
                     Max = ChannelDefault.TCodeMax,
+                    // Live cap: the slider's travel ends at the max field's current
+                    // value, so min can never be dragged above max. The number box
+                    // shows the value the slider actually holds.
+                    MaxValueFromName = prop + "Max",
                 }.HiddenUnless(capability);
 
                 fields[prop + "Max"] = new FormIntSliderField()
