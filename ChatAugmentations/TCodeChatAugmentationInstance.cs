@@ -239,40 +239,67 @@ public sealed class TCodeChatAugmentationInstance(
             return new ChatToolCallResult("Invalid arguments for stroke.", IsError: true);
 
         var strokeArgs = new Dictionary<string, string>();
-        
-        // Get the device to know which channels are enabled
-        var device = tCodeService.GetSelectedDevice();
-        var deviceModel = new Models.Device(device.DeviceType);
-        
-        // Parse all channel arguments dynamically
-        foreach(var channelKV in deviceModel.ChannelsMap)
+        var moved = new List<string>();
+
+        // Use the LIVE channel map (settings applied) so parsing and the tool
+        // schema agree with what HandleStroke/UpdateTCode actually use.
+        foreach (var channelKV in tCodeService.GetChannels())
         {
             var channel = channelKV.Value;
-            if(!channel.Enabled)
+            if (!channel.Enabled)
                 continue;
 
             // Switch channels only have position
-            if(channel.IsSwitch)
+            if (channel.IsSwitch)
             {
-                if (args.TryGetProperty(channel.PositionName, out var switchPosProp))
+                if (args.TryGetProperty(channel.PositionName, out var switchPosProp)
+                    && int.TryParse(switchPosProp.ToString(), out _))
+                {
                     strokeArgs[channel.PositionName] = switchPosProp.ToString();
+                    moved.Add(channel.FullName);
+                }
                 continue;
             }
 
             // Regular channels have range, position, and speed
-            if (args.TryGetProperty(channel.RangeName, out var rangeProp))
+            if (args.TryGetProperty(channel.RangeName, out var rangeProp)
+                && args.TryGetProperty(channel.PositionName, out var positionProp)
+                && int.TryParse(rangeProp.ToString(), out _)
+                && int.TryParse(positionProp.ToString(), out _))
+            {
                 strokeArgs[channel.RangeName] = rangeProp.ToString();
-                
-            if (args.TryGetProperty(channel.PositionName, out var positionProp))
                 strokeArgs[channel.PositionName] = positionProp.ToString();
-                
-            if (args.TryGetProperty(channel.SpeedName, out var speedProp))
-                strokeArgs[channel.SpeedName] = speedProp.ToString();
+                if (args.TryGetProperty(channel.SpeedName, out var speedProp)
+                    && int.TryParse(speedProp.ToString(), out _))
+                    strokeArgs[channel.SpeedName] = speedProp.ToString();
+                moved.Add(channel.FullName);
+            }
         }
 
+        if (strokeArgs.Count == 0)
+            return new ChatToolCallResult(
+                "No valid channel parameters were provided for stroke. Provide range/position/speed for the channel you want to move (e.g. strokeRange, strokePosition, strokeSpeed).",
+                IsError: true
+            );
+
         tCodeService.HandleStroke(strokeArgs);
-        
-        return new ChatToolCallResult($"Stroke action executed. {tCodeService.DescribeDeviceState()}");
+
+        // The update loop only sends a TCode line when a channel has Speed > 0;
+        // report that honestly instead of always claiming success.
+        var moving = tCodeService.GetChannels()
+            .Values.Where(c => c.Enabled && c.Target.Speed > 0)
+            .Select(c => c.FullName)
+            .ToList();
+
+        if (moving.Count == 0)
+            return new ChatToolCallResult(
+                $"Stroke parameters received but no channel is moving (speed is 0 — the device will hold position, not oscillate). Set a speed above 0 to make it move. {tCodeService.DescribeDeviceState()}",
+                IsError: true
+            );
+
+        return new ChatToolCallResult(
+            $"Stroke started for: {string.Join(", ", moving)}. Last TCode sent: {tCodeService.LastSentTCode}. {tCodeService.DescribeDeviceState()}"
+        );
     }
 
     /// <summary>
@@ -286,13 +313,10 @@ public sealed class TCodeChatAugmentationInstance(
 
         try
         {
-            var device = tCodeService.GetSelectedDevice();
-            if (device == null)
-                return [];
-
-            var deviceModel = new Models.Device(device.DeviceType);
-
-            foreach (var channelKV in deviceModel.ChannelsMap)
+            // Use the LIVE channel map so the schema matches the settings that
+            // HandleStroke/UpdateTCode actually apply (a throwaway Device copy
+            // would default every channel to Enabled and offer phantom channels).
+            foreach (var channelKV in tCodeService.GetChannels())
             {
                 var channel = channelKV.Value;
                 if (!channel.Enabled)

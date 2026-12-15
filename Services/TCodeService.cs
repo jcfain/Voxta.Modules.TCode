@@ -123,7 +123,7 @@ public class TCodeService
                 }
                 
                 switchPosition = Math.Clamp(switchPosition, channel.PositionPercentage?.Item1 ?? 0, channel.PositionPercentage?.Item2 ?? 100);
-                _connectionHandler.SendTCode(GetTCode(channelKV.Key, MathExtension.Map(switchPosition, 
+                SendTCode(GetTCode(channelKV.Key, MathExtension.Map(switchPosition, 
                     channel.PositionPercentage?.Item1 ?? 0, 
                     channel.PositionPercentage?.Item2 ?? 100, 
                     channel.Min, 
@@ -214,6 +214,29 @@ public class TCodeService
     /// Get the currently selected device
     /// </summary>
     public UserDevice GetSelectedDevice() => _selectedDevice;
+
+    /// <summary>
+    /// The live channel map (settings applied). Used by the chat augmentation so
+    /// tool schemas and argument parsing operate on the same channel instances
+    /// that HandleStroke/UpdateTCode use, instead of a throwaway copy.
+    /// </summary>
+    public IReadOnlyDictionary<ChannelID, Channel> GetChannels() => _device.ChannelsMap;
+
+    /// <summary>
+    /// Last TCode string sent to the device (updated by the update loop).
+    /// Exposed for diagnostics so tool results can report what actually went out.
+    /// </summary>
+    public string LastSentTCode => _lastSentTCode;
+    private string _lastSentTCode = "";
+
+    /// <summary>
+    /// Send a TCode string to the device and record it for diagnostics.
+    /// </summary>
+    public void SendTCode(string tcode)
+    {
+        _lastSentTCode = tcode;
+        _connectionHandler.SendTCode(tcode);
+    }
 
     private void OnConnectionChange(object? sender, ConnectionEventArgs e)
     {
@@ -336,7 +359,7 @@ public class TCodeService
             
             if (tcode.Length > 0)
             {
-                _connectionHandler.SendTCode(tcode.ToString());
+                SendTCode(tcode.ToString());
                 tcode.Clear();
             }
             
