@@ -40,6 +40,14 @@ public sealed class TCodeChatAugmentationInstance(
     /// </summary>
     private TCodeStoryEngine? _storyEngine;
 
+    /// <summary>
+    /// The story chunk (TCodeStoryEngine.ChunkCount) during which tcode_stroke was
+    /// last called. Used to decline repeat stroke calls within the same chunk while
+    /// a story is running, so the model doesn't burn tool round-trips re-applying a
+    /// pattern it already set. Null when no stroke has been called yet.
+    /// </summary>
+    private int? _lastStrokeChunk;
+
     private TCodeStoryEngine Story => _storyEngine ??= new TCodeStoryEngine(
         session,
         PushContextAsync,
@@ -67,6 +75,9 @@ public sealed class TCodeChatAugmentationInstance(
     private async Task StartStoryAsync(string? topic, bool interactive)
     {
         Story.Start(topic, interactive);
+        // A fresh story starts at chunk 0; clear any stale stroke-chunk marker so
+        // the first stroke of the new story isn't wrongly declined.
+        _lastStrokeChunk = null;
         await PushContextAsync();
         logger.LogInformation(
             "Story mode started (interactive: {Interactive}, topic: {Topic})",
@@ -103,6 +114,8 @@ public sealed class TCodeChatAugmentationInstance(
     private async Task ResumeStoryAsync()
     {
         Story.Resume();
+        // Resuming continues the story; allow a fresh stroke for the resumed chunk.
+        _lastStrokeChunk = null;
         await PushContextAsync();
         logger.LogInformation("Story mode resumed (session {SessionId})", session.SessionId);
     }
@@ -472,7 +485,7 @@ public sealed class TCodeChatAugmentationInstance(
 
             new ChatTool(
                 TCodeConstants.StoryToolName,
-                "Start or stop story mode. Call this whenever {{ user }} asks for a story in any words ('tell me a story', 'story mode', 'something interactive', 'tell me a story about ...'). Asking for a story is {{ user }}'s consent to device movement during the story. In story mode you narrate in short chunks and call tcode_stroke to match the scene's rhythm.",
+                "Start or stop story mode. Call this whenever {{ user }} asks for a story in any words ('tell me a story', 'story mode', 'something interactive', 'tell me a story about ...'). Asking for a story is {{ user }}'s consent to device movement during the story. In story mode you narrate in short chunks and call tcode_stroke once per chunk to match the scene's rhythm.",
                 ChatToolSchema.FromArguments(
                 [
                     new FunctionArgumentDefinition
@@ -690,6 +703,22 @@ public sealed class TCodeChatAugmentationInstance(
     /// </summary>
     private async ValueTask<ChatToolCallResult> HandleStroke(JsonElement? arguments)
     {
+        // Story-mode guard: while a story is running, the model is told to set the
+        // device's rhythm ONCE per chunk. If it calls tcode_stroke again within the
+        // same chunk, decline the repeat so the model doesn't burn tool round-trips
+        // re-applying a pattern it already set. ChunkCount identifies the current
+        // chunk; a new chunk (or a story restart) resets it.
+        if (_storyEngine is { IsActive: true })
+        {
+            var currentChunk = _storyEngine.ChunkCount;
+            if (_lastStrokeChunk == currentChunk)
+                return new ChatToolCallResult(
+                    "The device's rhythm is already set for this story chunk — keep narrating; you don't need to call tcode_stroke again until the next chunk.",
+                    IsError: true
+                );
+            _lastStrokeChunk = currentChunk;
+        }
+
         if (!tCodeService.IsConnected())
             return new ChatToolCallResult(
                 $"Cannot stroke: the device is not connected. {tCodeService.DescribeDeviceState()}",
@@ -800,11 +829,11 @@ public sealed class TCodeChatAugmentationInstance(
                 return new ChatToolCallResult(
                     interactive
                         ? $"Interactive story mode started{(string.IsNullOrWhiteSpace(topic) ? "" : $" (topic: {topic})")}. " +
-                          "Begin now: tell the opening chunk (a beat or two, matched to the mood), call tcode_stroke with a pattern matching the mood, " +
+                          "Begin now: tell the opening chunk (a beat or two, matched to the mood). Call tcode_stroke ONCE to set the mood for this chunk, then narrate it — do not call it again within the same chunk. " +
                           "then end with a question or decision point for {{ user }} and wait for their reply. " +
                           "The story context now contains the full rules."
                         : $"Story mode started{(string.IsNullOrWhiteSpace(topic) ? "" : $" (topic: {topic})")}. " +
-                          "Begin now: tell the opening chunk (a beat or two, matched to the mood) and call tcode_stroke with a pattern matching the mood. " +
+                          "Begin now: tell the opening chunk (a beat or two, matched to the mood). Call tcode_stroke ONCE to set the mood for this chunk, then narrate it — do not call it again within the same chunk. " +
                           "After each chunk finishes being spoken you will be prompted again after a short pause - keep going until the story concludes, then call tcode_story with action \"stop\". " +
                           "The story context now contains the full rules."
                 );
@@ -830,7 +859,7 @@ public sealed class TCodeChatAugmentationInstance(
                 await ResumeStoryAsync();
                 return new ChatToolCallResult(
                     "Story resumed. Continue the story now from where it left off — the story so far is in the chat history. " +
-                    "Call tcode_stroke with a pattern matching the current scene mood."
+                    "Call tcode_stroke ONCE to set the mood for this chunk, then narrate it — do not call it again within the same chunk."
                 );
 
             case "stop":
