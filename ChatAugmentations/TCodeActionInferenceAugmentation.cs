@@ -258,20 +258,18 @@ public class TCodeActionInferenceAugmentation(
     
     /// <summary>
     /// Build channel arguments for the stroke action
-    /// Dynamically includes all enabled channels based on device type
+    /// Dynamically includes all enabled channels of the selected device
     /// </summary>
     private FunctionArgumentDefinition[] BuildChannelArguments()
     {
         var arguments = new List<FunctionArgumentDefinition>();
-        var device = tCodeService.GetSelectedDevice();
-        
-        // Get the device's channel map based on device type
-        var deviceModel = new Models.Device(device.DeviceType);
-        
-        foreach(var channelKV in deviceModel.ChannelsMap)
+
+        // Use the LIVE channel map (settings applied) so the schema offers
+        // exactly the channels the user enabled on their device.
+        foreach (var channelKV in tCodeService.GetChannels())
         {
             var channel = channelKV.Value;
-            if(!channel.Enabled)
+            if (!channel.Enabled)
                 continue;
 
             // Switch channels (vibe, lube) only need position

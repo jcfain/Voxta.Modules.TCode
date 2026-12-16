@@ -9,7 +9,7 @@ namespace Voxta.Modules.TCode.Configuration;
 
 /// <summary>
 /// Builds the TCode module settings page: a list of configurable devices
-/// (each with its own type, connection and channel settings), a default-device
+/// (each with its own connection and channel settings), a default-device
 /// picker, and the module-wide behavior settings. Devices are edited as rows in
 /// a FormArrayOfObjectsField; the default is chosen from a dropdown built from
 /// the saved device names. In chat, /tcode connect &lt;name&gt; switches the
@@ -31,7 +31,6 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
     // also reused when reading a legacy single-device configuration during
     // migration.
     public const string DeviceNameFieldName = "Name";
-    public const string DeviceTypeName = "DeviceType";
     public const string ConnectionTypeName = "ConnectionType";
     public const string SerialPortName = "SerialPort";
     public const string NetworkAddressName = "NetworkAddress";
@@ -40,9 +39,10 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
     // ---------- Channels ----------
 
     /// <summary>
-    /// Every channel any device type can have: the settings property name, a display
-    /// label, whether it takes a min/max range (motion channels), and whether it is
-    /// enabled by default. Switch channels (suck, lube, vibes) only have an on/off.
+    /// The full predefined channel set every device carries: the settings
+    /// property name, a display label, whether it takes a min/max range (motion
+    /// channels), and whether it is enabled by default. Switch channels (suck,
+    /// lube, vibes) only have an on/off.
     /// </summary>
     private static readonly (ChannelID Id, string Prop, string Label, bool HasRange, bool EnabledByDefault)[] ChannelSpecs =
     [
@@ -60,15 +60,6 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
 
     // ---------- Choices shared by the device row template ----------
 
-    private static FormChoice[] DeviceTypeChoices() =>
-    [
-        new FormChoice(nameof(DeviceType.SSR1)),
-        new FormChoice(nameof(DeviceType.SSR2)),
-        new FormChoice(nameof(DeviceType.OSR2)),
-        new FormChoice(nameof(DeviceType.OSR6)),
-        new FormChoice(nameof(DeviceType.TVIBE)),
-    ];
-
     private static FormChoice[] ConnectionTypeChoices() =>
     [
         new FormChoice(nameof(ConnectionType.Serial)),
@@ -80,9 +71,9 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
 
     /// <summary>
     /// The fields of ONE device row. Every device in the list is edited with
-    /// these. Channel fields are the union across device types; a device only
-    /// uses the channels its type actually has (the runtime ignores the rest),
-    /// so each row shows all of them.
+    /// these. Every device carries the full predefined channel set; the user
+    /// enables only the channels their hardware actually has (the runtime
+    /// ignores the disabled ones), so each row shows all of them.
     /// </summary>
     private static FormField[] BuildDeviceFieldTemplate()
     {
@@ -94,14 +85,6 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
                 Label = "Device name",
                 Text = "A unique name for this device. The in-chat /tcode connect <name> command uses it.",
                 DefaultValue = "My device",
-            },
-            new FormChoicesField
-            {
-                Name = DeviceTypeName,
-                Label = "Device",
-                Text = "The TCode device model.",
-                DefaultValue = nameof(DeviceType.OSR2),
-                Choices = DeviceTypeChoices(),
             },
             new FormChoicesField
             {
@@ -141,36 +124,55 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
         foreach (var (_, prop, label, hasRange, enabledByDefault) in ChannelSpecs)
         {
             var lower = label.ToLowerInvariant();
-            fields.Add(new FormBooleanField
+            var enabledFieldName = prop + "Enabled";
+
+            var enabledField = new FormBooleanField
             {
-                Name = prop + "Enabled",
+                Name = enabledFieldName,
                 Label = label,
                 Text = hasRange
                     ? $"Enable the {lower} channel and set how far it can travel."
                     : $"Enable the {lower} channel.",
                 DefaultValue = enabledByDefault,
-            });
+            };
+
+            // While the switch is on it contributes this capability to the row,
+            // which is how the range sliders below know to show themselves.
+            if (hasRange)
+                enabledField.Capabilities = [new FormCapability { Name = enabledFieldName }];
+
+            fields.Add(enabledField);
 
             if (hasRange)
             {
-                fields.Add(new FormIntSliderField
-                {
-                    Name = prop + "Min",
-                    Label = label + " minimum",
-                    Text = $"Lowest value the {lower} channel may reach.",
-                    DefaultValue = ChannelDefault.TCodeMin,
-                    Min = ChannelDefault.TCodeMin,
-                    Max = ChannelDefault.TCodeMax,
-                });
-                fields.Add(new FormIntSliderField
-                {
-                    Name = prop + "Max",
-                    Label = label + " maximum",
-                    Text = $"Highest value the {lower} channel may reach.",
-                    DefaultValue = ChannelDefault.TCodeMax,
-                    Min = ChannelDefault.TCodeMin,
-                    Max = ChannelDefault.TCodeMax,
-                });
+                // The sliders only make sense while the channel is enabled, so
+                // they are hidden otherwise. The row editor only resets a
+                // field's value when its capability's shape (default/min/max)
+                // changes, never when the capability merely appears or
+                // disappears, so the user's saved min/max survive toggling the
+                // channel off and on.
+                fields.Add(
+                    new FormIntSliderField
+                    {
+                        Name = prop + "Min",
+                        Label = label + " minimum",
+                        Text = $"Lowest value the {lower} channel may reach.",
+                        DefaultValue = ChannelDefault.TCodeMin,
+                        Min = ChannelDefault.TCodeMin,
+                        Max = ChannelDefault.TCodeMax,
+                    }.HiddenUnless([enabledFieldName])
+                );
+                fields.Add(
+                    new FormIntSliderField
+                    {
+                        Name = prop + "Max",
+                        Label = label + " maximum",
+                        Text = $"Highest value the {lower} channel may reach.",
+                        DefaultValue = ChannelDefault.TCodeMax,
+                        Min = ChannelDefault.TCodeMin,
+                        Max = ChannelDefault.TCodeMax,
+                    }.HiddenUnless([enabledFieldName])
+                );
             }
         }
 
@@ -187,7 +189,7 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
     {
         Name = DevicesFieldName,
         Label = "Devices",
-        Text = "Your TCode devices. Add a row for each device you own, set its type and connection, and enable/configure its channels. Choose the default below, or switch in chat with /tcode connect <name>.",
+        Text = "Your TCode devices. Add a row for each device you own, set its connection, and enable/configure the channels it has. Choose the default below, or switch in chat with /tcode connect <name>.",
         FieldTemplate = BuildDeviceFieldTemplate(),
         ButtonLabel = "Add device",
         AllowAddRemove = true,
@@ -333,7 +335,6 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
         return new UserDevice
         {
             Name = GetRowString(row, DeviceNameFieldName) ?? "Device",
-            DeviceType = ParseEnum(GetRowString(row, DeviceTypeName), DeviceType.OSR2),
             ConnectionType = ParseEnum(GetRowString(row, ConnectionTypeName), ConnectionType.Serial),
             SerialPort = GetRowString(row, SerialPortName) ?? "/dev/ttyUSB0",
             NetworkAddress = GetRowString(row, NetworkAddressName) ?? "tcode.local",
@@ -366,18 +367,17 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
 
     /// <summary>
     /// Best-effort migration of the legacy single-device configuration (the flat
-    /// DeviceType/ConnectionType/channel fields from before the devices list
-    /// existed). Returns null when there is nothing to migrate.
+    /// ConnectionType/channel fields from before the devices list existed).
+    /// Returns null when there is nothing to migrate.
     /// </summary>
     private static UserDevice? ReadLegacyDevice(ISettingsSource settings)
     {
-        var deviceType = settings.GetRawValue(DeviceTypeName);
         var connection = settings.GetRawValue(ConnectionTypeName);
         var serial = settings.GetRawValue(SerialPortName);
         var networkAddress = settings.GetRawValue(NetworkAddressName);
         var networkPort = settings.GetRawValue(NetworkPortName);
 
-        if (string.IsNullOrWhiteSpace(deviceType) && string.IsNullOrWhiteSpace(connection) &&
+        if (string.IsNullOrWhiteSpace(connection) &&
             string.IsNullOrWhiteSpace(serial) && string.IsNullOrWhiteSpace(networkAddress) &&
             string.IsNullOrWhiteSpace(networkPort))
         {
@@ -387,7 +387,6 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
         return new UserDevice
         {
             Name = "Default",
-            DeviceType = ParseEnum(deviceType, DeviceType.OSR2),
             ConnectionType = ParseEnum(connection, ConnectionType.Serial),
             SerialPort = string.IsNullOrWhiteSpace(serial) ? "/dev/ttyUSB0" : serial,
             NetworkAddress = string.IsNullOrWhiteSpace(networkAddress) ? "tcode.local" : networkAddress,
@@ -503,7 +502,7 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
 
         var fields = new List<FormField>
         {
-            FormTitleField.Create("Devices", text: "Each row is one TCode device you own. Add a row per device and set its type, connection and channels. The default device is activated when a chat starts; switch anytime in chat with /tcode connect <name>."),
+            FormTitleField.Create("Devices", text: "Each row is one TCode device you own. Add a row per device and set its connection and channels. The default device is activated when a chat starts; switch anytime in chat with /tcode connect <name>."),
             DevicesField,
         };
 

@@ -60,7 +60,7 @@ public class TCodeService
         // Placeholder until Initialize binds the real settings.
         _settings = new TCodeModuleSettings();
         _selectedDevice = _settings.GetActiveDevice();
-        _device = new Device(_selectedDevice.DeviceType, _selectedDevice);
+        _device = new Device(_selectedDevice);
         _connectionHandler.ConnectedStateChange += OnConnectionChange;
     }
 
@@ -72,9 +72,10 @@ public class TCodeService
         _settings = settings;
         _selectedDevice = settings.GetActiveDevice();
 
-        // The channel map depends on the device type, and the connection
-        // parameters travel with the device, so rebuild it from settings.
-        _device = new Device(_selectedDevice.DeviceType, _selectedDevice);
+        // The channel map is the full predefined set for every device, and the
+        // connection parameters travel with the device, so rebuild it from
+        // settings.
+        _device = new Device(_selectedDevice);
 
         InitSettings(_device, _selectedDevice);
         _connectionHandler.Init(_device.ConnectionType);
@@ -88,12 +89,12 @@ public class TCodeService
         // channel map on its next iteration.
         if (_activeChatCount > 0)
             _logger.LogInformation(
-                "TCode settings reloaded for device: {DeviceName} ({DeviceType}); {Count} chat(s) active, runtime keeps running",
-                _selectedDevice.Name, _selectedDevice.DeviceType, _activeChatCount);
+                "TCode settings reloaded for device: {DeviceName}; {Count} chat(s) active, runtime keeps running",
+                _selectedDevice.Name, _activeChatCount);
         else
             _logger.LogInformation(
-                "TCode service configured with device: {DeviceName} ({DeviceType}); it will start when a chat activates the augmentation",
-                _selectedDevice.Name, _selectedDevice.DeviceType);
+                "TCode service configured with device: {DeviceName}; it will start when a chat activates the augmentation",
+                _selectedDevice.Name);
     }
 
     /// <summary>
@@ -442,7 +443,7 @@ public class TCodeService
 
         // Rebuild the runtime device from the new profile.
         _selectedDevice = target;
-        _device = new Device(target.DeviceType, target);
+        _device = new Device(target);
         InitSettings(_device, _selectedDevice);
         _connectionHandler.Init(_device.ConnectionType);
 
@@ -454,7 +455,7 @@ public class TCodeService
         if (_activeChatCount > 0)
             await Connect();
 
-        _logger.LogInformation("Switched TCode active device to {DeviceName} ({DeviceType})", target.Name, target.DeviceType);
+        _logger.LogInformation("Switched TCode active device to {DeviceName}", target.Name);
         StateChanged?.Invoke(this, EventArgs.Empty);
         return true;
     }

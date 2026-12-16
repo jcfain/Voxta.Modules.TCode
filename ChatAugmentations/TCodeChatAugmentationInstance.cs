@@ -709,7 +709,7 @@ public sealed class TCodeChatAugmentationInstance(
 
     /// <summary>
     /// Parse arguments and handle stroke action
-    /// Handles all dynamic channel arguments based on device type
+    /// Handles all dynamic channel arguments of the selected device
     /// </summary>
     private async ValueTask<ChatToolCallResult> HandleStroke(JsonElement? arguments)
     {

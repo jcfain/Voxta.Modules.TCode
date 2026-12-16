@@ -59,7 +59,6 @@ public class UserDevice
     public static UserDevice CreateDefault() => new()
     {
         Name = "Default",
-        DeviceType = DeviceType.OSR2,
         ConnectionType = ConnectionType.Serial,
         SerialPort = "/dev/ttyUSB0",
         NetworkAddress = "tcode.local",
@@ -86,9 +85,6 @@ public class UserDevice
 
     [Required]
     public int NetworkPort { get; set; }
-
-    [Required]
-    public DeviceType DeviceType { get; set; }
 
     // Stroke settings
     [Required]

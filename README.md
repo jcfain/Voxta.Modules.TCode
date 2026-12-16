@@ -8,9 +8,9 @@ This module ports the original Voxta.TCode Provider App to a Voxta Module archit
 
 ## Features
 
-- Control TCode devices (SSR1, SSR2, OSR2, OSR6, TVIBE)
-- Multiple connection types: Serial, UDP, WebSocket
-- Configurable device channels (stroke, surge, sway, twist, roll, pitch, suck, lube, vibe)
+- Control TCode devices (stroke, twist, vibe, suction, etc.) over Serial, UDP, or WebSocket
+- Multiple named devices, each with its own connection and channel configuration
+- Every device carries the full predefined channel set; the user enables the channels their hardware has
 - Automatic device control loop
 - Chat augmentation integration
 
@@ -43,48 +43,47 @@ dotnet publish -c Release -p:VoxtaModulePack=dist
 The module settings page is rendered by Voxta from the form fields declared in
 `Configuration/ModuleConfigurationProvider.cs`. It contains:
 
-1. **Device** — a dropdown of the supported device models (SSR1, SSR2, OSR2, OSR6, TVIBE).
-2. **Connection** — a dropdown (Serial / UDP / WebSocket):
-   - **Serial port** — e.g. `/dev/ttyUSB0` on Linux, `COM3` on Windows (greyed out unless Serial is picked).
-   - **Network address** / **Network port** — used for UDP and WebSocket (greyed out while Serial is picked).
-3. **Channels** — generated dynamically from the selected device type:
-   - a toggle per channel (stroke, surge, sway, twist, roll, pitch, suction, lube, vibrators), and
-   - min/max range sliders for the motion channels, setting the physical limits each channel may travel.
-   Changing the device type and saving re-renders this section with that device's channels.
-4. **Behavior** — auto-reply delay, and the slowest/fastest step intervals used to map speed to device timing.
+1. **Devices** — one collapsible section per configured device:
+   - **Device name** — identifies the device in the chat (`/tcode devices`, `/tcode connect <name>`)
+     and in the settings UI.
+   - **Connection type** — Serial / UDP / WebSocket, with **Serial port** (used by Serial) and
+     **Network address** / **Network port** (used by UDP and WebSocket).
+   - **Channels** — the full predefined channel set (stroke, surge, sway, twist, roll, pitch,
+     suction, lube, vibrators 1-2):
+     - a toggle per channel — enable only the channels your hardware actually has; disabled
+       channels are never sent to the device, and
+     - min/max range sliders for the motion channels, setting the physical limits each channel
+       may travel.
+   - **Add / remove device** buttons manage the list.
+2. **Behavior** — auto-reply delay, and the slowest/fastest step intervals used to map speed to
+   device timing.
 
 Every field is listed in `FieldsRequiringReload`, so changing any of them re-initializes the device
-service (and reconnects) automatically. Sensible defaults are seeded (SSR2 over `/dev/ttyUSB0`,
-stroke + twist enabled), so a fresh install works without editing anything.
+service (and reconnects) automatically. A built-in default device (serial `/dev/ttyUSB0`, stroke +
+twist enabled) is used until you configure your own, so a fresh install works without editing
+anything. The active device can also be switched from within a chat with `/tcode connect <name>`.
 
 ### How settings reach the device
 
 `ModuleConfigurationProvider.ToSettings(ISettingsSource)` converts the stored form values into the
-typed `TCodeModuleSettings` record. `TCodeChatAugmentationsService.InitializeAsync` calls it and
-binds the result to `TCodeService`, which builds the device channel map, applies the per-channel
-limits, and auto-connects.
+typed `TCodeModuleSettings` record (one `DeviceSettings` entry per configured device).
+`TCodeChatAugmentationsService.InitializeAsync` calls it and binds the result to `TCodeService`,
+which builds the active device's channel map from the full predefined channel set, applies the
+per-channel limits, and auto-connects.
 
-## Connection Types
+## Channels
 
-### Serial
-- Set `ConnectionType` to `"Serial"`
-- Set `SerialPort` to your serial port (e.g., `/dev/ttyUSB0` on Linux, `COM3` on Windows)
+Every device carries the same predefined channel set, and the user enables the channels their
+hardware actually has in the module settings:
 
-### UDP
-- Set `ConnectionType` to `"UDP"`
-- Set `NetworkAddress` and `NetworkPort`
+- **Stroke** — the primary linear motion channel
+- **Surge**, **Sway** — secondary linear channels
+- **Twist**, **Roll**, **Pitch** — rotation channels
+- **Suction**, **Lube** — on/off style channels
+- **Vibe 1**, **Vibe 2** — vibration motors
 
-### WebSocket
-- Set `ConnectionType` to `"WebSocket"`
-- Set `NetworkAddress` and `NetworkPort`
-
-## Device Types
-
-- **SSR1**: Stroke and Twist channels
-- **SSR2**: Stroke and Twist channels
-- **OSR2**: Stroke, Twist, Roll, and Pitch channels
-- **OSR6**: All channels (Stroke, Surge, Sway, Twist, Roll, Pitch)
-- **TVIBE**: Vibe channels only
+Disabled channels are never included in the TCode lines sent to the device, so a device with only
+stroke and twist simply ignores the rest of the channel set.
 
 ## Architecture
 
