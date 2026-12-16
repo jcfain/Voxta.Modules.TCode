@@ -245,6 +245,13 @@ namespace Voxta.Modules.TCode.Models
         public int Min = 0;
         public int Max = 9999;
         public string LastTCode = "";
+        /// <summary>
+        /// The last position percentage (0-100) successfully applied to this
+        /// channel. Used as the oscillation center when a stroke call gives a
+        /// range and speed but omits position, so the channel keeps moving around
+        /// where it last was instead of being stopped. Null until first set.
+        /// </summary>
+        public int? LastPosition;
         private string m_rangeDescription = "";
         private string m_positionDescription = "";
         private string m_speedDescription = "";

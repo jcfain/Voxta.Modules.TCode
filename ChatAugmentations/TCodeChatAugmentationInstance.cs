@@ -33,6 +33,16 @@ public sealed class TCodeChatAugmentationInstance(
     public IToolPermissionGrantWriter? GrantWriter => null;
 
     /// <summary>
+    /// True if this chat's activation was the one that started the device
+    /// runtime (the first chat with the TCode augmentation active). The
+    /// runtime is reference-counted across chats: the first activation
+    /// starts the update loop and connects the device, and the last
+    /// deactivation stops the loop and resets the device state (see
+    /// <see cref="TCodeService.ReleaseAsync"/>).
+    /// </summary>
+    private readonly bool _startedDeviceRuntime = tCodeService.Acquire();
+
+    /// <summary>
     /// Per-chat story mode engine. The heartbeat pushes the story context
     /// before each spontaneous chunk; when the story ends on its own (max
     /// chunks) the character gets a secret note and a chance to wrap up.
@@ -1225,7 +1235,8 @@ public sealed class TCodeChatAugmentationInstance(
             (channelsText.Length > 0 ? $"This device has {channelsText} " : "") +
             "The primary motion channel is the backbone; the other active channels exist to layer on top of it for texture. Combine them when it fits the moment and vary the mix and intensity over time — don't ignore them, and don't lean on the backbone alone. " +
             "Each motion channel also takes a phase (0-100): 0 = the channel runs on its own speed, independent of the stroke (its Speed applies). Any other value locks the channel to the stroke's rhythm — its Speed is then ignored — and sets where its oscillation sits relative to the stroke's cycle: 25 = a quarter cycle behind, 50 = exactly opposite (peaks when the stroke is at its middle), 75 = three quarters behind. Use a non-zero phase to make layered channels interlock with the stroke instead of moving in lockstep — e.g. a twist at phase 50 counter-rotates as the stroke thrusts. " +
-            "To HOLD a channel at a specific spot instead of oscillating it, set its range to 0 and choose the position — e.g. strokeRange 0 with a high strokePosition holds the stroke at the top while pitch/twist/roll keep moving.";
+            "To HOLD a channel at a specific spot instead of oscillating it, set its range to 0 and choose the position — e.g. strokeRange 0 with a high strokePosition holds the stroke at the top while pitch/twist/roll keep moving. " +
+            "Position is OPTIONAL for motion channels: if you give a channel a range and speed but leave position out, it keeps oscillating around wherever it last was (or the center, 50, if it has never moved) — so you only need to pass position when you actually want to shift a channel's center. You can drive a channel with just range + speed.";
     }
 
     /// <summary>
@@ -1273,7 +1284,7 @@ public sealed class TCodeChatAugmentationInstance(
                 arguments.Add(new FunctionArgumentDefinition
                 {
                     Name = channel.PositionName,
-                    Description = $"{channel.PositionDescription} (0-100).",
+                    Description = $"{channel.PositionDescription} (0-100). Optional: omit it to keep oscillating around the channel's last position (or the center, 50, if it has never moved).",
                     Type = FunctionArgumentType.Integer,
                     Required = false,
                 });
@@ -1516,5 +1527,17 @@ public sealed class TCodeChatAugmentationInstance(
         {
             logger.LogWarning(ex, "Failed to stop/disconnect TCode device on chat end");
         }
+
+        // Release this chat's lease on the device runtime. When this was the
+        // last chat using the module, the service stops its update loop and
+        // resets all channel state, so the module consumes no resources in
+        // the background and the next chat starts from a clean device
+        // (disconnected, at its default position).
+        logger.LogDebug(
+            "Releasing TCode device lease (session {SessionId}, runtime started by this chat: {Started})",
+            session.SessionId,
+            _startedDeviceRuntime
+        );
+        await tCodeService.ReleaseAsync();
     }
 }

@@ -19,6 +19,16 @@ public class TCodeService
     private bool _isInitialized;
 
     /// <summary>
+    /// Number of active chats whose TCode augmentation is currently activated.
+    /// The device runtime (update loop + connection) only runs while this is
+    /// greater than zero, so users who rarely open a chat don't pay for a
+    /// background loop and an open connection they never use.
+    /// </summary>
+    private int _activeChatCount;
+    private CancellationTokenSource? _loopCts;
+    private readonly object _lifecycleLock = new();
+
+    /// <summary>
     /// Shared phase clock for oscillating channels, as a 0-1 fraction of a
     /// full back-and-forth cycle. It advances at the stroke channel's rhythm
     /// and FREEZES while the stroke is not moving, so other channels keep
@@ -69,14 +79,20 @@ public class TCodeService
         _connectionHandler.Init(_selectedDevice.ConnectionType);
         _isInitialized = true;
 
-        // Start the update loop once.
-        _updateTCodeTask ??= UpdateTCode();
-
-        // Auto-connect so a configured device works without any tool call.
-        _ = Connect();
-
-        _logger.LogInformation("TCode service initialized with device: {DeviceName} ({DeviceType})",
-            _selectedDevice.Name, _selectedDevice.DeviceType);
+        // NOTE: the update loop and the connection are deliberately NOT
+        // started here. They only run while at least one chat has the TCode
+        // augmentation active (see Acquire/ReleaseAsync), so installing the
+        // module costs nothing in the background. If a chat is already active
+        // when settings are reloaded, the running loop picks up the rebuilt
+        // channel map on its next iteration.
+        if (_activeChatCount > 0)
+            _logger.LogInformation(
+                "TCode settings reloaded for device: {DeviceName} ({DeviceType}); {Count} chat(s) active, runtime keeps running",
+                _selectedDevice.Name, _selectedDevice.DeviceType, _activeChatCount);
+        else
+            _logger.LogInformation(
+                "TCode service configured with device: {DeviceName} ({DeviceType}); it will start when a chat activates the augmentation",
+                _selectedDevice.Name, _selectedDevice.DeviceType);
     }
 
     /// <summary>
@@ -102,6 +118,114 @@ public class TCodeService
     {
         _disconnectRequested = true;
         await _connectionHandler.Disconnect();
+    }
+
+    /// <summary>
+    /// Take a lease on the device runtime for a chat that just activated the
+    /// TCode augmentation. The FIRST lease starts the update loop and
+    /// auto-connects the configured device; later leases are no-ops. Every
+    /// lease must be paired with a <see cref="ReleaseAsync"/> call when the
+    /// chat ends. Returns true if this call was the one that started the
+    /// runtime.
+    /// </summary>
+    public bool Acquire()
+    {
+        lock (_lifecycleLock)
+        {
+            _activeChatCount++;
+            if (_activeChatCount > 1 || _loopCts != null)
+                return false;
+
+            _loopCts = new CancellationTokenSource();
+            _updateTCodeTask = UpdateTCode(_loopCts.Token);
+
+            // Auto-connect so a configured device works without any tool call.
+            _ = Connect();
+
+            _logger.LogInformation(
+                "TCode runtime started for the first active chat (device: {DeviceName})",
+                _selectedDevice.Name);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Release a lease taken by <see cref="Acquire"/> when a chat ends. When
+    /// the LAST chat releases, the update loop is stopped and all channel
+    /// state is reset to defaults, so the module uses no resources while no
+    /// chat is using it — and the next chat starts from a clean device
+    /// (disconnected, at its default position) instead of inheriting stale
+    /// motion state from the previous conversation.
+    /// </summary>
+    public async Task ReleaseAsync()
+    {
+        Task? loopTask;
+        lock (_lifecycleLock)
+        {
+            if (_activeChatCount <= 0)
+                return;
+
+            _activeChatCount--;
+            if (_activeChatCount > 0)
+                return;
+
+            // Last chat left: stop the runtime.
+            loopTask = _updateTCodeTask;
+            _updateTCodeTask = null;
+            _loopCts?.Cancel();
+            _loopCts = null;
+        }
+
+        // Let the loop observe the cancellation and exit before resetting
+        // state, so it can't build a frame from half-reset channels.
+        if (loopTask != null)
+        {
+            try
+            {
+                await loopTask;
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected: the loop was cancelled on shutdown.
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "TCode update loop ended with an error during shutdown");
+            }
+        }
+
+        ResetChannelState();
+        _logger.LogInformation("TCode runtime stopped: no active chats are using the module");
+    }
+
+    /// <summary>
+    /// Reset every channel to its default, at-rest state: stopped, centered,
+    /// no phase, no remembered position. Called when the last chat ends, so
+    /// the next chat starts from a clean slate — the device is assumed
+    /// disconnected and sitting at its default position. Settings-derived
+    /// values (Min/Max/Enabled) are kept; only runtime state is cleared.
+    /// </summary>
+    public void ResetChannelState()
+    {
+        foreach (var channel in _device.ChannelsMap.Values)
+        {
+            channel.Lock();
+            channel.Target.Mode = "stop";
+            channel.Target.Top = channel.IsSwitch ? 0 : 5000;
+            channel.Target.Bottom = channel.IsSwitch ? 0 : 5000;
+            channel.Target.Speed = 0;
+            channel.LastPosition = null;
+            channel.Phase = 0;
+            channel.AtTop = false;
+            channel.Timer = 0;
+            channel.LastTimer = 0;
+            channel.LastTCode = "";
+            channel.Unlock();
+        }
+
+        _phaseClock = 0;
+        _lastSentTCode = "";
+        _logger.LogInformation("TCode channel state reset to defaults (device assumed disconnected at rest)");
     }
 
     /// <summary>
@@ -143,19 +267,26 @@ public class TCodeService
             
             var rangeString = arguments.GetValueOrDefault(channel.RangeName);
             var positionString = arguments.GetValueOrDefault(channel.PositionName);
-            
-            if (rangeString == null || positionString == null)
+
+            // A missing or unparsable position no longer stops the channel: it falls
+            // back to the last position this channel was given (or 50, the center, if
+            // it has never been set). This lets the model drive a channel with just
+            // range + speed — the common case — and the channel keeps oscillating
+            // around where it already was instead of being frozen.
+            int range = 0;
+            int position = 0;
+            var hasRange = rangeString != null && int.TryParse(rangeString, out range);
+            var hasPosition = positionString != null && int.TryParse(positionString, out position);
+            if (!hasPosition)
+                position = channel.LastPosition ?? 50;
+
+            if (!hasRange)
             {
+                // No usable range: hold the channel at its position (no oscillation).
                 StopChannel(ref channel);
                 continue;
             }
-            
-            if (!int.TryParse(rangeString, out int range) || !int.TryParse(positionString, out int position))
-            {
-                StopChannel(ref channel);
-                continue;
-            }
-            
+
             var speedString = arguments.GetValueOrDefault(channel.SpeedName) ?? "0";
             var speed = 0f;
 
@@ -198,7 +329,11 @@ public class TCodeService
             channel.Target.Top = max;
             channel.Target.Bottom = min;
             channel.Target.Speed = speed;
-            
+
+            // Remember the position so a later call that omits it keeps this channel
+            // oscillating around the same center instead of snapping to the middle.
+            channel.LastPosition = position;
+
             _logger.LogInformation("{Name} Top: {Top}, Bottom: {Bottom}, Speed: {Speed}", 
                 channel.FullName, max, min, speed);
         }
@@ -435,7 +570,7 @@ public class TCodeService
         }
     }
 
-    private async Task UpdateTCode()
+    private async Task UpdateTCode(CancellationToken cancellationToken)
     {
         _logger.LogInformation("Starting TCode update loop");
         var tcode = new StringBuilder();
@@ -443,11 +578,13 @@ public class TCodeService
         int period = 10;
         _phaseClockLastMs = watch.ElapsedMilliseconds;
         
+        try
+        {
         while (true)
         {
             if (!_connectionHandler.IsConnected())
             {
-                await Task.Delay(1000);
+                await Task.Delay(1000, cancellationToken);
                 _phaseClockLastMs = watch.ElapsedMilliseconds;
                 continue;
             }
@@ -540,7 +677,13 @@ public class TCodeService
                 tcode.Clear();
             }
             
-            await Task.Delay(period);
+            await Task.Delay(period, cancellationToken);
+        }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected when the last chat releases the runtime (ReleaseAsync).
+            _logger.LogInformation("TCode update loop stopped");
         }
     }
 

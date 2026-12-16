@@ -39,12 +39,34 @@ public sealed class TCodeStoryEngine(
     /// </summary>
     public const int FallbackSeconds = 180;
 
+    /// <summary>
+    /// Watchdog window: if a chunk has been awaiting completion this long with
+    /// no completion event, the heartbeat force-advances to the next chunk. This
+    /// is the self-healing path that keeps a story alive when the client drops a
+    /// SpeechComplete/GeneratingComplete event (which would otherwise stall the
+    /// story until the much slower <see cref="FallbackSeconds"/> net fires).
+    /// </summary>
+    public const int WatchdogSeconds = 45;
+
     /// <summary>Safety cap so a story cannot run forever.</summary>
     public const int MaxChunks = 40;
 
     private readonly CancellationTokenSource _cts = new();
     private readonly Random _random = new();
     private CancellationTokenSource? _fallbackCts;
+
+    /// <summary>
+    /// Guards the single long-lived watchdog loop so it is started exactly once
+    /// (on the first Start/Resume), recovering a stalled chunk without
+    /// re-arming a task per chunk.
+    /// </summary>
+    private bool _watchdogStarted;
+
+    /// <summary>
+    /// When the current chunk started awaiting completion (wall-clock ms). The
+    /// watchdog uses this to decide a chunk has stalled; 0 means not awaiting.
+    /// </summary>
+    private long _awaitingSinceMs;
 
     public bool IsActive { get; private set; }
     public bool IsInteractive { get; private set; }
@@ -63,6 +85,13 @@ public sealed class TCodeStoryEngine(
     private bool _awaitingCompletion;
     private bool _speechStarted;
     private bool _nextTickScheduled;
+
+    /// <summary>
+    /// Set when the current chunk's reply finished generating. The watchdog only
+    /// force-advances once generation is done (so a slow, long generation isn't
+    /// cut short) but the SpeechComplete event never arrived.
+    /// </summary>
+    private bool _generationCompleted;
 
     // Bumped on pause/resume/stop so a tick that was already waiting out its
     // pause knows it has been superseded and must not fire.
@@ -84,7 +113,10 @@ public sealed class TCodeStoryEngine(
         _awaitingCompletion = !interactive;
         _speechStarted = false;
         _nextTickScheduled = false;
+        _generationCompleted = false;
+        _awaitingSinceMs = _awaitingCompletion ? Environment.TickCount64 : 0;
         ArmFallback();
+        StartWatchdogOnce();
     }
 
     /// <summary>End the story (idempotent). Does not touch the device.</summary>
@@ -122,8 +154,11 @@ public sealed class TCodeStoryEngine(
         _awaitingCompletion = !IsInteractive;
         _speechStarted = false;
         _nextTickScheduled = false;
+        _generationCompleted = false;
+        _awaitingSinceMs = _awaitingCompletion ? Environment.TickCount64 : 0;
         _scheduleGeneration++;
         ArmFallback();
+        StartWatchdogOnce();
     }
 
     /// <summary>The client started playing a spoken chunk of a message.</summary>
@@ -139,6 +174,8 @@ public sealed class TCodeStoryEngine(
         if (!IsActive || IsPaused || !_awaitingCompletion)
             return;
 
+        _generationCompleted = true;
+
         // With TTS, generation finishing doesn't mean the chunk was heard yet;
         // wait for SpeechComplete. Without speech events the fallback covers it.
         if (!_speechStarted)
@@ -152,6 +189,7 @@ public sealed class TCodeStoryEngine(
             return;
 
         _awaitingCompletion = false;
+        _awaitingSinceMs = 0;
         _ = ScheduleNextAsync();
     }
 
@@ -178,6 +216,70 @@ public sealed class TCodeStoryEngine(
             catch (OperationCanceledException)
             {
                 // Superseded by a real completion event or stopped.
+            }
+        });
+    }
+
+    /// <summary>
+    /// Starts the watchdog loop the first time a story begins, so it runs for the
+    /// whole life of the engine without being re-armed per chunk.
+    /// </summary>
+    private void StartWatchdogOnce()
+    {
+        if (_watchdogStarted)
+            return;
+        _watchdogStarted = true;
+        WatchdogLoop();
+    }
+
+    /// <summary>
+    /// Self-healing watchdog. A single long-lived loop (started once) polls while
+    /// a chunk is awaiting completion and, if no completion event has arrived
+    /// within <see cref="WatchdogSeconds"/>, force-advances to the next chunk.
+    /// This keeps a story alive when the client drops a SpeechComplete /
+    /// GeneratingComplete event — without it a single lost event would stall the
+    /// story until the much slower fallback (or forever, if the story was
+    /// mid-pause when the event was lost).
+    /// </summary>
+    private void WatchdogLoop()
+    {
+        var token = _cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(5), token);
+
+                    if (!IsActive || IsPaused || !_awaitingCompletion || _nextTickScheduled)
+                        continue;
+
+                    // Only recover a chunk whose generation already finished but
+                    // whose SpeechComplete never arrived — never cut short a slow,
+                    // still-generating chunk.
+                    if (!_generationCompleted)
+                        continue;
+
+                    // Only act on the chunk that has been awaiting longest; a fresh
+                    // chunk resets _awaitingSinceMs, so it won't be force-advanced.
+                    var waitedMs = Environment.TickCount64 - _awaitingSinceMs;
+                    if (waitedMs >= WatchdogSeconds * 1000L)
+                    {
+                        logger.LogInformation(
+                            "Story chunk {Chunk} stalled (no completion event for {Waited:F0}s); watchdog advancing",
+                            ChunkCount,
+                            waitedMs / 1000.0
+                        );
+                        _awaitingSinceMs = Environment.TickCount64;
+                        _ = ScheduleNextAsync();
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Stopped or disposed.
             }
         });
     }
@@ -220,6 +322,8 @@ public sealed class TCodeStoryEngine(
             _awaitingCompletion = true;
             _speechStarted = false;
             _nextTickScheduled = false;
+            _generationCompleted = false;
+            _awaitingSinceMs = Environment.TickCount64;
             ArmFallback();
 
             await onBeforeChunkAsync();
