@@ -20,6 +20,7 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
     public const string NetworkAddressName = "NetworkAddress";
     public const string NetworkPortName = "NetworkPort";
     public const string AutoReplyDelayName = "AutoReplyDelay";
+    public const string EnablePatternMemoryName = "EnablePatternMemory";
     public const string MaxIntervalName = "MaxInterval";
     public const string MinIntervalName = "MinInterval";
 
@@ -134,6 +135,14 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
         DefaultValue = -1,
         Min = -1,
         Max = 3_600_000,
+    };
+
+    public static readonly FormBooleanField EnablePatternMemoryField = new()
+    {
+        Name = EnablePatternMemoryName,
+        Label = "Remember patterns & preferences",
+        Text = "Let the AI remember what you like: motion patterns you enjoy (saved per character) and free-form preference notes (saved per user, shared across all characters), so they can be recalled in future sessions. Both are stored as entries in your Voxta memory books, so you can view, edit, or delete them like any other memory. Disabled by default: nothing is written unless this is on.",
+        DefaultValue = false,
     };
 
     public static readonly FormIntField MaxIntervalField = new()
@@ -270,6 +279,7 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
         {
             Device = device,
             AutoReplyDelay = settings.GetRequired(AutoReplyDelayField),
+            EnablePatternMemory = settings.GetRequired(EnablePatternMemoryField),
         };
     }
 
@@ -300,6 +310,7 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
         NetworkAddressField.Name,
         NetworkPortField.Name,
         AutoReplyDelayField.Name,
+        EnablePatternMemoryField.Name,
         MaxIntervalField.Name,
         MinIntervalField.Name,
         .. ChannelFields.Keys,
@@ -341,6 +352,7 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
             AutoReplyDelayField,
             MaxIntervalField,
             MinIntervalField,
+            EnablePatternMemoryField,
         ];
 
         return Task.FromResult(FormBuilder.Build(fields));

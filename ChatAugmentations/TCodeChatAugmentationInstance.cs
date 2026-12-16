@@ -8,6 +8,7 @@ using Voxta.Abstractions.Services.Agents;
 using Voxta.Abstractions.Services.ChatAugmentations;
 using Voxta.Model.Shared;
 using Voxta.Model.WebsocketMessages.ClientMessages;
+using Voxta.Modules.TCode.Models;
 using Voxta.Modules.TCode.Services;
 
 namespace Voxta.Modules.TCode.ChatAugmentations;
@@ -22,6 +23,8 @@ namespace Voxta.Modules.TCode.ChatAugmentations;
 public sealed class TCodeChatAugmentationInstance(
     IChatSessionChatAugmentationApi session,
     TCodeService tCodeService,
+    PatternMemoryStore patternMemory,
+    PreferenceMemoryStore preferenceMemory,
     ILogger<TCodeChatAugmentationInstance> logger
 ) : IToolsChatAugmentation, IContextAugmentation, IChatInboundTextAugmentation, IChatScriptEventsAugmentation
 {
@@ -140,6 +143,99 @@ public sealed class TCodeChatAugmentationInstance(
     }
 
     /// <summary>
+    /// This chat's saved patterns, loaded once from Voxta's memory store when
+    /// the chat starts and kept in sync by save/delete. Null until the first
+    /// load completes; BuildStates reads the cache so context building stays
+    /// synchronous.
+    /// </summary>
+    private List<SavedPattern>? _savedPatterns;
+
+    /// <summary>
+    /// The one-shot load task, so concurrent callers (chat-start warm-up and
+    /// an early device-state push) share a single read instead of racing.
+    /// </summary>
+    private Task? _patternsLoadTask;
+
+    private Task EnsurePatternsLoadedAsync()
+    {
+        if (!tCodeService.PatternMemoryEnabled)
+            return Task.CompletedTask;
+
+        return _patternsLoadTask ??= LoadPatternsOnceAsync();
+    }
+
+    private async Task LoadPatternsOnceAsync()
+    {
+        var (userId, characterId) = MemoryScope;
+        if (userId == Guid.Empty || characterId == Guid.Empty)
+            return;
+
+        var loaded = await patternMemory.LoadAsync(userId, characterId);
+
+        // A save may have landed while this load was in flight; keep anything
+        // the cache gained in the meantime (UpdatePatternCache) on top of the
+        // loaded list instead of letting it be overwritten.
+        if (_savedPatterns == null)
+        {
+            _savedPatterns = loaded;
+            return;
+        }
+
+        foreach (var pattern in loaded)
+        {
+            if (!_savedPatterns.Any(p => p.Name.Equals(pattern.Name, StringComparison.OrdinalIgnoreCase)))
+                _savedPatterns.Add(pattern);
+        }
+    }
+
+    /// <summary>
+    /// This user's saved preference notes (e.g. "likes twist and pitch"), loaded
+    /// once from Voxta's memory store when the chat starts and kept in sync by
+    /// save/delete. Unlike patterns, these are per user and shared across all
+    /// characters, because physical preferences belong to the user. Null until
+    /// the first load completes; BuildStates reads the cache so context building
+    /// stays synchronous.
+    /// </summary>
+    private List<SavedPreference>? _savedPreferences;
+
+    /// <summary>
+    /// The one-shot load task, so concurrent callers share a single read instead
+    /// of racing.
+    /// </summary>
+    private Task? _preferencesLoadTask;
+
+    private Task EnsurePreferencesLoadedAsync()
+    {
+        if (!tCodeService.PatternMemoryEnabled)
+            return Task.CompletedTask;
+
+        return _preferencesLoadTask ??= LoadPreferencesOnceAsync();
+    }
+
+    private async Task LoadPreferencesOnceAsync()
+    {
+        var userId = session.User?.Id ?? Guid.Empty;
+        if (userId == Guid.Empty)
+            return;
+
+        var loaded = await preferenceMemory.LoadAsync(userId);
+
+        // A save may have landed while this load was in flight; keep anything
+        // the cache gained in the meantime on top of the loaded list.
+        if (_savedPreferences == null)
+        {
+            _savedPreferences = loaded;
+            return;
+        }
+
+        foreach (var note in loaded)
+        {
+            if (!_savedPreferences.Any(p => p.Name.Equals(note.Name, StringComparison.OrdinalIgnoreCase)))
+                _savedPreferences.Add(note);
+        }
+    }
+
+    /// <summary>
     /// Register the device state context at chat start and keep it in sync
     /// with connection changes for the rest of the chat.
     /// </summary>
@@ -147,7 +243,28 @@ public sealed class TCodeChatAugmentationInstance(
     {
         _lastKnownConnected = tCodeService.IsConnected();
         tCodeService.StateChanged += OnDeviceStateChanged;
+
+        // Patterns and preferences load from Voxta's memory store a little after
+        // chat start; re-push the context once they arrive so tcode_patterns and
+        // tcode_user_preferences show up.
+        if (tCodeService.PatternMemoryEnabled)
+            _ = WarmMemoryAsync();
+
         return [BuildContextMessage()];
+    }
+
+    private async Task WarmMemoryAsync()
+    {
+        try
+        {
+            await EnsurePatternsLoadedAsync();
+            await EnsurePreferencesLoadedAsync();
+            await PushContextAsync();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to warm saved-pattern/preference memory");
+        }
     }
 
     private bool _lastKnownConnected;
@@ -190,6 +307,12 @@ public sealed class TCodeChatAugmentationInstance(
     {
         try
         {
+            // Make sure the pattern and preference caches are filled before
+            // building states, so an early push (e.g. a device-state change
+            // right after chat start) doesn't race the chat-start warm-up.
+            await EnsurePatternsLoadedAsync();
+            await EnsurePreferencesLoadedAsync();
+
             await session.SetContexts(
                 TCodeConstants.ContextKey,
                 BuildStates(),
@@ -247,9 +370,38 @@ public sealed class TCodeChatAugmentationInstance(
                     "- If {{ user }} is not ready, be understanding and wait; don't bring it up again until they do.\n" +
                     "- If {{ user }} asks to stop or pause — in any words — call tcode_stop immediately, no confirmation needed.\n" +
                     "- If {{ user }} asks for a story in any words — 'tell me a story', 'story mode', 'something interactive', 'tell me a story about ...' — call tcode_story to start it. Asking for a story is consent to device movement during the story; the tool result and the story context explain the rest.\n" +
-                    "- {{ user }} can also control the device directly with manual commands: tcode stop, tcode connect, tcode disconnect, tcode pattern <range> <position> <speed> [phase], tcode story on [interactive] [topic], tcode story pause, tcode story resume, tcode story off (they may be prefixed with / ! or #). When one of these appears, react to it naturally in your reply."
+                    "- {{ user }} can also control the device directly with manual commands: tcode stop, tcode connect, tcode disconnect, tcode pattern <range> <position> <speed> [phase], tcode pattern save <name>, tcode story on [interactive] [topic], tcode story pause, tcode story resume, tcode story off (they may be prefixed with / ! or #). When one of these appears, react to it naturally in your reply."
             }
         };
+
+        if (tCodeService.PatternMemoryEnabled)
+        {
+            // Teach the model the save/recall loop whenever memory is on, even
+            // before any pattern exists. (states[1] is the protocol context.)
+            states[1].Text +=
+                "\n- Pattern memory is ON: when {{ user }} says they like a pattern or asks you to save/remember one, call tcode_save_pattern with a short name — the current motion is snapshotted automatically and the pattern comes back in the tcode_patterns context in future sessions. When {{ user }} asks for a saved pattern by name or description, apply it with tcode_stroke using the exact values listed there. Never mention the memory system itself; just use it naturally." +
+                "\n- User preferences are ON: when {{ user }} tells you what they like or dislike about the device (e.g. \"I like twist and pitch\", \"I prefer slow strokes\", \"don't stroke the tip\"), call tcode_save_preference to record it as a short note. These notes apply across ALL characters and come back in the tcode_user_preferences context in every future session — factor them into how you move the device. When {{ user }} corrects or updates a preference, save it again under the same name to replace it; delete an outdated one with tcode_delete_preference. Never mention the memory system itself; just use it naturally.";
+
+            var patterns = _savedPatterns ?? [];
+            if (patterns.Count > 0)
+            {
+                states.Add(new ContextDefinition
+                {
+                    Name = "tcode_patterns",
+                    Text = BuildPatternsContext(patterns)
+                });
+            }
+
+            var preferences = _savedPreferences ?? [];
+            if (preferences.Count > 0)
+            {
+                states.Add(new ContextDefinition
+                {
+                    Name = "tcode_user_preferences",
+                    Text = BuildPreferencesContext(preferences)
+                });
+            }
+        }
 
         if (Story.IsActive)
         {
@@ -268,8 +420,8 @@ public sealed class TCodeChatAugmentationInstance(
     /// </summary>
     public ValueTask<IReadOnlyList<ChatTool>> GetToolsAsync(CancellationToken cancellationToken)
     {
-        return ValueTask.FromResult<IReadOnlyList<ChatTool>>(
-        [
+        var tools = new List<ChatTool>
+        {
             new ChatTool(
                 TCodeConstants.StrokeToolName,
                 BuildStrokeToolDescription(),
@@ -352,7 +504,123 @@ public sealed class TCodeChatAugmentationInstance(
                 Permission = ToolPermissionClass.Act,
                 Display = ToolDisplayMode.Pill,
             },
-        ]);
+        };
+
+        // Pattern memory tools only exist when the user has enabled them in the
+        // module settings — nothing is offered (or stored) when it is off.
+        if (tCodeService.PatternMemoryEnabled)
+        {
+            tools.Add(new ChatTool(
+                TCodeConstants.SavePatternToolName,
+                "Save the device's CURRENT motion pattern to {{ user }}'s memory for this character, so it can be recalled in future sessions. " +
+                "Call this when {{ user }} says they like or enjoy a pattern, or asks you to save/remember one — the pattern being applied (or last applied) is snapshotted automatically, you don't pass the values. " +
+                "Give it a short memorable name and a few keywords that would bring it to mind later.",
+                ChatToolSchema.FromArguments(
+                [
+                    new FunctionArgumentDefinition
+                    {
+                        Name = "name",
+                        Description = "Short memorable name for the pattern, e.g. \"slow deep twist\" or \"teasing edges\".",
+                        Type = FunctionArgumentType.String,
+                        Required = true,
+                    },
+                    new FunctionArgumentDefinition
+                    {
+                        Name = "keywords",
+                        Description = "Comma-separated words that should bring this pattern to mind, e.g. \"slow, deep, twist, teasing\". Optional.",
+                        Type = FunctionArgumentType.String,
+                        Required = false,
+                    },
+                    new FunctionArgumentDefinition
+                    {
+                        Name = "description",
+                        Description = "One short line describing the feel of the pattern, e.g. \"long slow strokes with a counter-rotating twist\". Optional.",
+                        Type = FunctionArgumentType.String,
+                        Required = false,
+                    },
+                ]),
+                TCodeConstants.ContextKey
+            )
+            {
+                AugmentationKey = TCodeConstants.AugmentationKey,
+                Permission = ToolPermissionClass.Act,
+                Display = ToolDisplayMode.Pill,
+            });
+
+            tools.Add(new ChatTool(
+                TCodeConstants.DeletePatternToolName,
+                "Delete a saved motion pattern from {{ user }}'s memory for this character. Use when {{ user }} asks to forget a pattern, or no longer wants one kept.",
+                ChatToolSchema.FromArguments(
+                [
+                    new FunctionArgumentDefinition
+                    {
+                        Name = "name",
+                        Description = "The name of the saved pattern to delete, exactly as it was saved.",
+                        Type = FunctionArgumentType.String,
+                        Required = true,
+                    },
+                ]),
+                TCodeConstants.ContextKey
+            )
+            {
+                AugmentationKey = TCodeConstants.AugmentationKey,
+                Permission = ToolPermissionClass.Act,
+                Display = ToolDisplayMode.Pill,
+            });
+
+            tools.Add(new ChatTool(
+                TCodeConstants.SavePreferenceToolName,
+                "Save or update a free-form note about what {{ user }} likes or dislikes, so you remember it across ALL characters and future sessions. " +
+                "Call this whenever {{ user }} expresses a preference about the device (e.g. \"I like twist and pitch\", \"I prefer slow strokes\", \"don't stroke the tip\"). " +
+                "Give it a short name and a concise note. Saving again under the same name replaces the old note.",
+                ChatToolSchema.FromArguments(
+                [
+                    new FunctionArgumentDefinition
+                    {
+                        Name = "name",
+                        Description = "Short key for the preference, e.g. \"twist\" or \"stroking the tip\". Reuse the same name to update an existing note.",
+                        Type = FunctionArgumentType.String,
+                        Required = true,
+                    },
+                    new FunctionArgumentDefinition
+                    {
+                        Name = "note",
+                        Description = "The preference in a concise sentence, e.g. \"{{ user }} likes twist and pitch combined with slow strokes.\"",
+                        Type = FunctionArgumentType.String,
+                        Required = true,
+                    },
+                ]),
+                TCodeConstants.ContextKey
+            )
+            {
+                AugmentationKey = TCodeConstants.AugmentationKey,
+                Permission = ToolPermissionClass.Act,
+                Display = ToolDisplayMode.Pill,
+            });
+
+            tools.Add(new ChatTool(
+                TCodeConstants.DeletePreferenceToolName,
+                "Delete a saved user preference note. Use when {{ user }} asks to forget a preference, or a note is no longer accurate.",
+                ChatToolSchema.FromArguments(
+                [
+                    new FunctionArgumentDefinition
+                    {
+                        Name = "name",
+                        Description = "The name of the preference note to delete, exactly as it was saved.",
+                        Type = FunctionArgumentType.String,
+                        Required = true,
+                    },
+                ]),
+                TCodeConstants.ContextKey
+            )
+            {
+                AugmentationKey = TCodeConstants.AugmentationKey,
+                Permission = ToolPermissionClass.Act,
+                Display = ToolDisplayMode.Pill,
+            });
+        }
+
+        return ValueTask.FromResult<IReadOnlyList<ChatTool>>(tools);
     }
 
     /// <summary>
@@ -392,7 +660,19 @@ public sealed class TCodeChatAugmentationInstance(
                     
                 case TCodeConstants.StoryToolName:
                     return await HandleStory(arguments);
-                    
+
+                case TCodeConstants.SavePatternToolName:
+                    return await HandleSavePattern(arguments);
+
+                case TCodeConstants.DeletePatternToolName:
+                    return await HandleDeletePattern(arguments);
+
+                case TCodeConstants.SavePreferenceToolName:
+                    return await HandleSavePreference(arguments);
+
+                case TCodeConstants.DeletePreferenceToolName:
+                    return await HandleDeletePreference(arguments);
+
                 default:
                     return new ChatToolCallResult($"Unknown tool: {toolName}", IsError: true);
             }
@@ -569,6 +849,311 @@ public sealed class TCodeChatAugmentationInstance(
     }
 
     /// <summary>
+    /// This chat's memory scope: the current user and the character the
+    /// patterns are saved for. Patterns live per user per character.
+    /// </summary>
+    private (Guid UserId, Guid CharacterId) MemoryScope =>
+        (session.User?.Id ?? Guid.Empty, session.MainCharacter?.Id ?? Guid.Empty);
+
+    /// <summary>
+    /// Snapshot the currently applied pattern and save it under a name, so it
+    /// can be recalled in future sessions with this character.
+    /// </summary>
+    private async ValueTask<ChatToolCallResult> HandleSavePattern(JsonElement? arguments)
+    {
+        if (!tCodeService.PatternMemoryEnabled)
+            return new ChatToolCallResult(
+                "Pattern memory is disabled in the TCode module settings; nothing was saved.",
+                IsError: true);
+
+        if (arguments is not { ValueKind: JsonValueKind.Object } args)
+            return new ChatToolCallResult("Invalid arguments for save_pattern.", IsError: true);
+
+        var name = args.TryGetProperty("name", out var nameProp) && nameProp.ValueKind == JsonValueKind.String
+            ? nameProp.GetString()?.Trim() ?? ""
+            : "";
+        if (name.Length == 0)
+            return new ChatToolCallResult(
+                "A name is required for the pattern (e.g. \"slow deep twist\").",
+                IsError: true);
+
+        var keywords = args.TryGetProperty("keywords", out var keywordsProp)
+            && keywordsProp.ValueKind == JsonValueKind.String
+            ? (keywordsProp.GetString() ?? "")
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .ToList()
+            : [];
+
+        var description = args.TryGetProperty("description", out var descProp)
+            && descProp.ValueKind == JsonValueKind.String
+            ? descProp.GetString()?.Trim() ?? ""
+            : "";
+
+        var snapshot = tCodeService.SnapshotPattern();
+        if (snapshot.Count == 0)
+            return new ChatToolCallResult(
+                "No pattern is currently applied, so there is nothing to save. " +
+                "Apply the pattern with tcode_stroke first, then save it.",
+                IsError: true);
+
+        var (userId, characterId) = MemoryScope;
+        var pattern = new SavedPattern
+        {
+            Name = name,
+            Keywords = keywords,
+            Description = description,
+            Channels = snapshot,
+        };
+
+        if (!await patternMemory.AddAsync(userId, characterId, pattern, session.SessionId))
+            return new ChatToolCallResult(
+                "Could not save the pattern (storage error — check the server log).",
+                IsError: true);
+
+        // Keep this chat's cache in sync and refresh the context, so the new
+        // pattern shows up in tcode_patterns right away.
+        UpdatePatternCache(pattern);
+        await PushContextAsync();
+
+        return new ChatToolCallResult(
+            $"Saved pattern \"{name}\" ({RenderPattern(snapshot)}). " +
+            "It will be listed in the tcode_patterns context in future sessions with this character."
+        );
+    }
+
+    /// <summary>
+    /// Delete a saved pattern by name.
+    /// </summary>
+    private async ValueTask<ChatToolCallResult> HandleDeletePattern(JsonElement? arguments)
+    {
+        if (!tCodeService.PatternMemoryEnabled)
+            return new ChatToolCallResult(
+                "Pattern memory is disabled in the TCode module settings.",
+                IsError: true);
+
+        if (arguments is not { ValueKind: JsonValueKind.Object } args)
+            return new ChatToolCallResult("Invalid arguments for delete_pattern.", IsError: true);
+
+        var name = args.TryGetProperty("name", out var nameProp) && nameProp.ValueKind == JsonValueKind.String
+            ? nameProp.GetString()?.Trim() ?? ""
+            : "";
+        if (name.Length == 0)
+            return new ChatToolCallResult(
+                "The name of the pattern to delete is required.",
+                IsError: true);
+
+        var (userId, characterId) = MemoryScope;
+        if (!await patternMemory.DeleteAsync(userId, characterId, name))
+            return new ChatToolCallResult(
+                $"No saved pattern named \"{name}\" was found.",
+                IsError: true);
+
+        _savedPatterns?.RemoveAll(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        await PushContextAsync();
+
+        return new ChatToolCallResult($"Deleted saved pattern \"{name}\".");
+    }
+
+    /// <summary>
+    /// Save or update a free-form preference note about the user. Notes are per
+    /// user and shared across all characters, so they shape device motion no
+    /// matter which character is active.
+    /// </summary>
+    private async ValueTask<ChatToolCallResult> HandleSavePreference(JsonElement? arguments)
+    {
+        if (!tCodeService.PatternMemoryEnabled)
+            return new ChatToolCallResult(
+                "Pattern memory is disabled in the TCode module settings; nothing was saved.",
+                IsError: true);
+
+        if (arguments is not { ValueKind: JsonValueKind.Object } args)
+            return new ChatToolCallResult("Invalid arguments for save_preference.", IsError: true);
+
+        var name = args.TryGetProperty("name", out var nameProp) && nameProp.ValueKind == JsonValueKind.String
+            ? nameProp.GetString()?.Trim() ?? ""
+            : "";
+        if (name.Length == 0)
+            return new ChatToolCallResult(
+                "A name is required for the preference (e.g. \"twist\" or \"stroking the tip\").",
+                IsError: true);
+
+        var note = args.TryGetProperty("note", out var noteProp) && noteProp.ValueKind == JsonValueKind.String
+            ? noteProp.GetString()?.Trim() ?? ""
+            : "";
+        if (note.Length == 0)
+            return new ChatToolCallResult(
+                "A note is required describing the preference (e.g. \"likes twist and pitch\").",
+                IsError: true);
+
+        var userId = session.User?.Id ?? Guid.Empty;
+        if (userId == Guid.Empty)
+            return new ChatToolCallResult(
+                "Could not determine the current user, so the preference was not saved.",
+                IsError: true);
+
+        var preference = new SavedPreference
+        {
+            Name = name,
+            Note = note,
+        };
+
+        if (!await preferenceMemory.AddAsync(userId, preference, session.SessionId))
+            return new ChatToolCallResult(
+                "Could not save the preference (storage error — check the server log).",
+                IsError: true);
+
+        // Keep this chat's cache in sync and refresh the context, so the note
+        // shows up in tcode_user_preferences right away.
+        UpdatePreferenceCache(preference);
+        await PushContextAsync();
+
+        return new ChatToolCallResult(
+            $"Saved preference \"{name}\": {note}. " +
+            "It will be listed in the tcode_user_preferences context in all future sessions and with every character."
+        );
+    }
+
+    /// <summary>
+    /// Delete a saved preference note by name.
+    /// </summary>
+    private async ValueTask<ChatToolCallResult> HandleDeletePreference(JsonElement? arguments)
+    {
+        if (!tCodeService.PatternMemoryEnabled)
+            return new ChatToolCallResult(
+                "Pattern memory is disabled in the TCode module settings.",
+                IsError: true);
+
+        if (arguments is not { ValueKind: JsonValueKind.Object } args)
+            return new ChatToolCallResult("Invalid arguments for delete_preference.", IsError: true);
+
+        var name = args.TryGetProperty("name", out var nameProp) && nameProp.ValueKind == JsonValueKind.String
+            ? nameProp.GetString()?.Trim() ?? ""
+            : "";
+        if (name.Length == 0)
+            return new ChatToolCallResult(
+                "The name of the preference to delete is required.",
+                IsError: true);
+
+        var userId = session.User?.Id ?? Guid.Empty;
+        if (userId == Guid.Empty || !await preferenceMemory.DeleteAsync(userId, name))
+            return new ChatToolCallResult(
+                $"No saved preference named \"{name}\" was found.",
+                IsError: true);
+
+        _savedPreferences?.RemoveAll(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        await PushContextAsync();
+
+        return new ChatToolCallResult($"Deleted saved preference \"{name}\".");
+    }
+
+    /// <summary>
+    /// Keep this chat's preference cache in sync after a save: replace any
+    /// existing entry with the same name (case-insensitive), then add.
+    /// </summary>
+    private void UpdatePreferenceCache(SavedPreference note)
+    {
+        _savedPreferences ??= [];
+        _savedPreferences.RemoveAll(p => p.Name.Equals(note.Name, StringComparison.OrdinalIgnoreCase));
+        _savedPreferences.Add(note);
+    }
+
+    /// <summary>
+    /// The tcode_user_preferences context: every saved preference note about the
+    /// user, so the model can factor them into how it moves the device in every
+    /// session and with every character.
+    /// </summary>
+    private string BuildPreferencesContext(List<SavedPreference> preferences)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append(
+            "**{{ user }}'s preferences (memory)** — free-form notes about what {{ user }} likes or dislikes, kept for this user across all characters and sessions. " +
+            "Factor these into how you move the device whenever it fits the moment. When {{ user }} states or changes a preference, save it with tcode_save_preference (reuse the name to update).\n"
+        );
+
+        foreach (var note in preferences)
+        {
+            sb.Append("- \"");
+            sb.Append(note.Name);
+            sb.Append("\": ");
+            sb.Append(note.Note);
+            sb.Append('\n');
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Render a snapshot as the exact stroke-tool argument values, so the model
+    /// can re-apply it verbatim (e.g. "strokeRange 60, strokePosition 70, ...").
+    /// Channels that are no longer enabled on the device are skipped.
+    /// </summary>
+    private string RenderPattern(Dictionary<string, SavedChannelPattern> channels)
+    {
+        var byName = new Dictionary<string, Channel>(StringComparer.OrdinalIgnoreCase);
+        foreach (var channel in tCodeService.GetChannels().Values)
+            if (channel.Enabled)
+                byName[channel.FullName] = channel;
+
+        var parts = new List<string>();
+        foreach (var (name, values) in channels)
+        {
+            if (!byName.TryGetValue(name, out var channel))
+                continue;
+
+            var part = $"{channel.RangeName} {values.Range}, {channel.PositionName} {values.Position}, {channel.SpeedName} {values.Speed}";
+            if (values.Phase != 0)
+                part += $", {channel.PhaseName} {values.Phase}";
+            parts.Add(part);
+        }
+
+        return string.Join(" | ", parts);
+    }
+
+    /// <summary>
+    /// Keep this chat's pattern cache in sync after a save: replace any
+    /// existing entry with the same name (case-insensitive), then add.
+    /// </summary>
+    private void UpdatePatternCache(SavedPattern pattern)
+    {
+        _savedPatterns ??= [];
+        _savedPatterns.RemoveAll(p => p.Name.Equals(pattern.Name, StringComparison.OrdinalIgnoreCase));
+        _savedPatterns.Add(pattern);
+    }
+
+    /// <summary>
+    /// The tcode_patterns context: every saved pattern with the exact stroke
+    /// tool values needed to re-apply it, so the model can recall patterns
+    /// the user liked in earlier sessions.
+    /// </summary>
+    private string BuildPatternsContext(List<SavedPattern> patterns)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append(
+            "**Saved motion patterns (memory)** — patterns {{ user }} liked or asked you to remember, kept for this character across sessions. " +
+            "When {{ user }} asks for one by name or describes it (\"do that slow deep thing again\"), apply it with tcode_stroke using the exact values listed. " +
+            "When {{ user }} likes a pattern, offer to save it with tcode_save_pattern.\n"
+        );
+
+        foreach (var pattern in patterns)
+        {
+            sb.Append("- \"");
+            sb.Append(pattern.Name);
+            sb.Append('"');
+            if (!string.IsNullOrWhiteSpace(pattern.Description))
+            {
+                sb.Append(" (");
+                sb.Append(pattern.Description);
+                sb.Append(')');
+            }
+            sb.Append(": ");
+            sb.Append(RenderPattern(pattern.Channels));
+            sb.Append('\n');
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>
     /// Stroke tool description, including the live list of enabled channels so
     /// the model knows the full range of motion available and is nudged to use
     /// more than one channel instead of defaulting to stroke alone.
@@ -739,6 +1324,44 @@ public sealed class TCodeChatAugmentationInstance(
                     outcome = "the user manually disconnected from the device";
                     break;
 
+                case "pattern" when parts.Length >= 4
+                    && parts[2].Equals("save", StringComparison.OrdinalIgnoreCase):
+                {
+                    // "tcode pattern save <name...>" — snapshot the current
+                    // motion under a user-chosen name.
+                    var patternName = string.Join(' ', parts[3..]).Trim();
+                    if (!tCodeService.PatternMemoryEnabled || patternName.Length == 0)
+                    {
+                        outcome = tCodeService.PatternMemoryEnabled
+                            ? "the user tried to save a pattern without naming it (usage: tcode pattern save <name>)"
+                            : "the user tried to save a pattern but pattern memory is disabled in the TCode module settings";
+                        break;
+                    }
+
+                    var snapshot = tCodeService.SnapshotPattern();
+                    if (snapshot.Count == 0)
+                    {
+                        outcome = "the user tried to save a pattern but no motion is currently applied";
+                        break;
+                    }
+
+                    var (saveUserId, saveCharacterId) = MemoryScope;
+                    var savedPattern = new SavedPattern
+                    {
+                        Name = patternName,
+                        Channels = snapshot,
+                    };
+                    var saved = await patternMemory.AddAsync(
+                        saveUserId, saveCharacterId, savedPattern, session.SessionId
+                    );
+                    if (saved)
+                        UpdatePatternCache(savedPattern);
+                    outcome = saved
+                        ? $"the user manually saved the current motion pattern as \"{patternName}\" ({RenderPattern(snapshot)}) — acknowledge it naturally and keep it in mind for later"
+                        : "the user tried to save a pattern but saving failed (check the server log)";
+                    break;
+                }
+
                 case "pattern" when parts.Length >= 5
                     && int.TryParse(parts[2], out var range)
                     && int.TryParse(parts[3], out var position)
@@ -760,7 +1383,7 @@ public sealed class TCodeChatAugmentationInstance(
                     break;
 
                 default:
-                    outcome = "the user typed an unknown /tcode command. Valid commands: stop, connect, disconnect, pattern <range> <position> <speed> [phase], story on [interactive] [topic], story off";
+                    outcome = "the user typed an unknown /tcode command. Valid commands: stop, connect, disconnect, pattern <range> <position> <speed> [phase], pattern save <name>, story on [interactive] [topic], story off";
                     break;
             }
         }

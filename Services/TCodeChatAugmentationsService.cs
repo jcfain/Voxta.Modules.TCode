@@ -15,7 +15,9 @@ namespace Voxta.Modules.TCode.Services;
 public class TCodeChatAugmentationsService(
     ILogger<TCodeChatAugmentationsService> logger,
     ILoggerFactory loggerFactory,
-    TCodeService tCodeService
+    TCodeService tCodeService,
+    PatternMemoryStore patternMemory,
+    PreferenceMemoryStore preferenceMemory
 ) : ServiceBase(logger), IToolsChatAugmentationsService
 {
     /// <summary>
@@ -55,6 +57,16 @@ public class TCodeChatAugmentationsService(
                     new AugmentationToolDeclaration(TCodeConstants.ConnectToolName, TCodeConstants.ContextKey),
                     new AugmentationToolDeclaration(TCodeConstants.DisconnectToolName, TCodeConstants.ContextKey),
                     new AugmentationToolDeclaration(TCodeConstants.StoryToolName, TCodeConstants.ContextKey),
+                    // Pattern tools only exist when the user enabled pattern memory.
+                    ..(tCodeService.PatternMemoryEnabled
+                        ? new AugmentationToolDeclaration[]
+                        {
+                            new(TCodeConstants.SavePatternToolName, TCodeConstants.ContextKey),
+                            new(TCodeConstants.DeletePatternToolName, TCodeConstants.ContextKey),
+                            new(TCodeConstants.SavePreferenceToolName, TCodeConstants.ContextKey),
+                            new(TCodeConstants.DeletePreferenceToolName, TCodeConstants.ContextKey),
+                        }
+                        : []),
                 ],
 
                 // OptIn: user must explicitly enable this augmentation
@@ -75,6 +87,8 @@ public class TCodeChatAugmentationsService(
                         new TCodeChatAugmentationInstance(
                             session,
                             tCodeService,
+                            patternMemory,
+                            preferenceMemory,
                             loggerFactory.CreateLogger<TCodeChatAugmentationInstance>()
                         )
                     );

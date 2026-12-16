@@ -26,6 +26,10 @@ public static class TCodeConstants
     public const string DisconnectToolName = "tcode_disconnect";
     public const string StoryToolName = "tcode_story";
     public const string WaitToolName = "tcode_wait";
+    public const string SavePatternToolName = "tcode_save_pattern";
+    public const string DeletePatternToolName = "tcode_delete_pattern";
+    public const string SavePreferenceToolName = "tcode_save_preference";
+    public const string DeletePreferenceToolName = "tcode_delete_preference";
     
     /// <summary>
     /// Augmentation key for this module

@@ -29,6 +29,13 @@ public class TCodeModuleSettings
     /// Auto-reply delay in milliseconds (-1 to disable)
     /// </summary>
     public int AutoReplyDelay { get; set; } = -1;
+
+    /// <summary>
+    /// When true, the AI may save motion patterns the user likes (per character)
+    /// so they can be recalled in future sessions. Disabled by default: some
+    /// users don't want anything stored on disk.
+    /// </summary>
+    public bool EnablePatternMemory { get; set; }
 }
 
 /// <summary>

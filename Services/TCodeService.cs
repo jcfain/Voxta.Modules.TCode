@@ -272,6 +272,67 @@ public class TCodeService
     public UserDevice GetSelectedDevice() => _selectedDevice;
 
     /// <summary>
+    /// Whether pattern memory is enabled in the module settings. When false the
+    /// augmentation hides the save/delete tools and stores nothing.
+    /// </summary>
+    public bool PatternMemoryEnabled => _settings.EnablePatternMemory;
+
+    /// <summary>
+    /// Snapshot the currently applied motion pattern as 0-100 percentages — the
+    /// same values the stroke tool takes — so it can be saved and re-applied
+    /// later. Channels that are stopped (centered, not moving) are skipped.
+    /// </summary>
+    public Dictionary<string, SavedChannelPattern> SnapshotPattern()
+    {
+        var result = new Dictionary<string, SavedChannelPattern>();
+
+        foreach (var channel in _device.ChannelsMap.Values)
+        {
+            if (!channel.Enabled || channel.IsSwitch)
+                continue;
+
+            var top = channel.Target.Top;
+            var bottom = channel.Target.Bottom;
+
+            // Stopped channels sit centered (top == bottom) with no speed: not a pattern.
+            if (top == bottom && channel.Target.Speed <= 0)
+                continue;
+
+            var rangeTotal = Math.Max(1, Math.Abs(channel.Max - channel.Min));
+            var middle = (top - bottom) / 2f;
+            var offset = (top + bottom) / 2f;
+
+            var rangePct = (int)Math.Round(middle * 2f / rangeTotal * 100f);
+            var positionPct = (int)Math.Round((offset - channel.Min) / rangeTotal * 100f);
+
+            // Target.Speed holds the interval in ms when not streaming (mapped
+            // from the 0-100 speed percentage); invert that mapping here.
+            var speedLo = channel.SpeedPercentage?.Item1 ?? 1;
+            var speedHi = channel.SpeedPercentage?.Item2 ?? 100;
+            var speedPct = ChannelDefault.UseStreaming
+                ? (int)Math.Round(channel.Target.Speed)
+                : (int)Math.Round(
+                    (channel.Target.Speed - _selectedDevice.MaxInterval)
+                        * (speedHi - speedLo)
+                        / (float)(_selectedDevice.MinInterval - _selectedDevice.MaxInterval)
+                    + speedLo);
+            speedPct = Math.Clamp(speedPct, speedLo, speedHi);
+
+            var phasePct = (int)Math.Round(channel.Phase * 100f);
+
+            result[channel.FullName] = new SavedChannelPattern
+            {
+                Range = Math.Clamp(rangePct, 0, 100),
+                Position = Math.Clamp(positionPct, 0, 100),
+                Speed = speedPct,
+                Phase = Math.Clamp(phasePct, 0, 100),
+            };
+        }
+
+        return result;
+    }
+
+    /// <summary>
     /// The live channel map (settings applied). Used by the chat augmentation so
     /// tool schemas and argument parsing operate on the same channel instances
     /// that HandleStroke/UpdateTCode use, instead of a throwaway copy.
