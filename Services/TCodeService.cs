@@ -534,6 +534,8 @@ public class TCodeService
     /// </summary>
     public string LastSentTCode => _lastSentTCode;
     private string _lastSentTCode = "";
+    // Last string pushed by the update loop, used to skip identical resends.
+    private string? _lastLoopTCode = null;
 
     /// <summary>
     /// Send a TCode string to the device and record it for diagnostics.
@@ -552,6 +554,10 @@ public class TCodeService
         // later unexpected drop is still reported to the chat.
         if (e.State == ConnectState.Connected)
             _disconnectRequested = false;
+        else
+            // Force the update loop to resend the current value once the
+            // connection is back, even if it hasn't changed since the last send.
+            _lastLoopTCode = null;
 
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -708,10 +714,14 @@ public class TCodeService
                         if (watch.ElapsedMilliseconds - channel.LastTimer > channel.Target.Speed)
                         {
                             channel.LastTimer = watch.ElapsedMilliseconds;
-                            channel.AtTop = !channel.AtTop;
+                            // Match the original TCode.Voxta provider: compute the
+                            // endpoint with the CURRENT AtTop, THEN flip, so the
+                            // channel starts at Bottom (AtTop=false) on its first
+                            // peak. The port had flipped first, swapping the start.
                             channel.LastTCode = GetTCode(channelKV.Key,
                                 (int)(channel.AtTop ? channel.Target.Top : channel.Target.Bottom),
                                 (int)channel.Target.Speed);
+                            channel.AtTop = !channel.AtTop;
                         }
                         
                         tcode.Append(channel.LastTCode);
@@ -727,9 +737,20 @@ public class TCodeService
             
             if (tcode.Length > 0)
             {
-                SendTCode(tcode.ToString());
-                tcode.Clear();
+                var tcodeString = tcode.ToString();
+                // The loop runs every 10ms, but independent channels only change
+                // value at half-oscillation peaks. Resending the identical string
+                // 100x/sec floods the device's websocket (the firmware echoes
+                // every inbound message back as a log line), so only send when
+                // the string actually changed. Phase-locked channels interpolate
+                // every tick, so those still stream as before.
+                if (tcodeString != _lastLoopTCode)
+                {
+                    _lastLoopTCode = tcodeString;
+                    SendTCode(tcodeString);
+                }
             }
+            tcode.Clear();
             
             await Task.Delay(period, cancellationToken);
         }

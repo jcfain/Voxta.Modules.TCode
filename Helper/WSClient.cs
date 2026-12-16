@@ -18,6 +18,10 @@ namespace Voxta.Modules.TCode.Helper {
         public event EventHandler<ConnectionEventArgs> ConnectedStateChange;
 #pragma warning restore CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
         Task? receiveTask;
+        // ClientWebSocket forbids concurrent SendAsync calls. The TCode update
+        // loop fires every ~10ms, so serialize sends and drop a frame when the
+        // previous one is still in flight (a stale TCode is worthless anyway).
+        readonly SemaphoreSlim _sendLock = new(1, 1);
 #pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
         public WsClient()
 #pragma warning restore CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
@@ -98,6 +102,11 @@ namespace Voxta.Modules.TCode.Helper {
 
         async void Send(string message)
         {
+            // Drop the frame instead of queueing: TCode values are superseded
+            // every 10ms, and piling up sends is what flooded the device's
+            // websocket queue and killed the connection with error 1007.
+            if (!await _sendLock.WaitAsync(TimeSpan.FromMilliseconds(50)))
+                return;
             try
             {
                 await SendMessage(webSocket, message);
@@ -110,6 +119,10 @@ namespace Voxta.Modules.TCode.Helper {
                 // change so the chat learns the device is no longer reachable.
                 if (!IsConnected())
                     ConnectionChange(ConnectState.Disconnected);
+            }
+            finally
+            {
+                _sendLock.Release();
             }
         }
 
