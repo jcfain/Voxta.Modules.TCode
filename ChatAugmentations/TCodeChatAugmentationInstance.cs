@@ -393,7 +393,7 @@ public sealed class TCodeChatAugmentationInstance(
                     "- If {{ user }} is not ready, be understanding and wait; don't bring it up again until they do.\n" +
                     "- If {{ user }} asks to stop or pause — in any words — call tcode_stop immediately, no confirmation needed.\n" +
                     "- If {{ user }} asks for a story in any words — 'tell me a story', 'story mode', 'something interactive', 'tell me a story about ...' — call tcode_story to start it. Asking for a story is consent to device movement during the story; the tool result and the story context explain the rest.\n" +
-                    "- {{ user }} can also control the device directly with manual commands: tcode stop, tcode connect [<name>], tcode disconnect, tcode devices, tcode pattern <range> <position> <speed> [phase], tcode pattern save <name>, tcode story on [interactive] [topic], tcode story pause, tcode story resume, tcode story off (they may be prefixed with / ! or #). 'tcode connect <name>' switches to another configured device and 'tcode devices' lists them. When one of these appears, react to it naturally in your reply."
+                    "- {{ user }} can also control the device directly with manual commands: tcode help, tcode stop, tcode connect [<name>], tcode disconnect, tcode devices, tcode pattern <range> <position> <speed> [phase], tcode pattern save <name>, tcode story on [interactive] [topic], tcode story pause, tcode story resume, tcode story off (they may be prefixed with / ! or #). 'tcode connect <name>' switches to another configured device and 'tcode devices' lists them; 'tcode help' shows the full command list — when the user asks for help, relay that list naturally. When one of these appears, react to it naturally in your reply."
             }
         };
 
@@ -1345,6 +1345,14 @@ public sealed class TCodeChatAugmentationInstance(
         string outcome;
         try
         {
+            // MAINTENANCE: the command list is duplicated in three places that
+            // must be kept in sync when adding, changing, or removing a command:
+            //   1. this switch (the command itself),
+            //   2. BuildHelpText() below (shown by "/tcode help" and after an
+            //      unknown command), and
+            //   3. the "Chat commands" section of README.md.
+            // The tcode_protocol context in BuildStates() also enumerates the
+            // manual commands for the model — update it too.
             switch (command)
             {
                 case "stop":
@@ -1381,6 +1389,12 @@ public sealed class TCodeChatAugmentationInstance(
                     outcome = deviceNames.Count > 0
                         ? $"the configured TCode devices are: {joinedDeviceNames}; the active device is \"{currentDeviceName}\". Use /tcode connect <name> to switch."
                         : "no TCode devices are configured yet (add them in the TCode module settings)";
+                    break;
+
+                case "help":
+                    // The user wants the command list itself, so the note hands
+                    // the full text to the model to relay verbatim.
+                    outcome = $"the user asked for the TCode command list — relay it to them exactly as follows:\n{BuildHelpText()}";
                     break;
 
                 case "disconnect":
@@ -1447,7 +1461,9 @@ public sealed class TCodeChatAugmentationInstance(
                     break;
 
                 default:
-                    outcome = "the user typed an unknown /tcode command. Valid commands: stop, connect [<name>], disconnect, devices, pattern <range> <position> <speed> [phase], pattern save <name>, story on [interactive] [topic], story off";
+                    // Like a Linux command: report the unknown command, then
+                    // print the usage (the full help text) right after it.
+                    outcome = $"the user typed an unknown /tcode command.\n{BuildHelpText()}";
                     break;
             }
         }
@@ -1527,6 +1543,56 @@ public sealed class TCodeChatAugmentationInstance(
         }
 
         return "usage: tcode story on [interactive] [topic] | pause | resume | off";
+    }
+
+    /// <summary>
+    /// The full command list shown by "/tcode help": the manual commands the
+    /// user can type, plus the AI tools the character can call on their behalf
+    /// (so the user knows what to ask for in natural words). Memory tools are
+    /// only listed when pattern memory is enabled, matching what the AI is
+    /// actually offered.
+    /// Keep in sync with the command switch in ProcessInboundTextAsync and the
+    /// "Chat commands" section of README.md (see the MAINTENANCE note there).
+    /// </summary>
+    private string BuildHelpText()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append("**TCode commands**\n");
+
+        sb.Append(
+            "Manual commands (type them in chat; the / ! # prefix is optional):\n" +
+            "- `tcode help` — show this list\n" +
+            "- `tcode stop` — stop all movement immediately\n" +
+            "- `tcode connect` — connect to the active device\n" +
+            "- `tcode connect <name>` — switch to another configured device and connect\n" +
+            "- `tcode disconnect` — disconnect from the device\n" +
+            "- `tcode devices` — list the configured devices and the active one\n" +
+            "- `tcode pattern <range> <position> <speed> [phase]` — set the motion directly (values 0-100)\n" +
+            "- `tcode pattern save <name>` — save the current motion as a named pattern\n" +
+            "- `tcode story on [interactive] [topic]` — start story mode (interactive adds questions/decision points)\n" +
+            "- `tcode story pause` / `tcode story resume` — pause or continue a story\n" +
+            "- `tcode story off` — end story mode\n"
+        );
+
+        sb.Append(
+            "AI commands — just ask in natural words and the character will act:\n" +
+            "- \"move/teasing/slow down...\" — the character drives the device (tcode_stroke)\n" +
+            "- \"stop/pause\" — stops everything immediately (tcode_stop)\n" +
+            "- \"connect/disconnect\" — the character connects or disconnects (tcode_connect / tcode_disconnect)\n" +
+            "- \"tell me a story\" — story mode (tcode_story)\n"
+        );
+
+        if (tCodeService.PatternMemoryEnabled)
+        {
+            sb.Append(
+                "- \"I like this, remember it\" — save the current motion as a pattern (tcode_save_pattern)\n" +
+                "- \"forget that pattern\" — delete a saved pattern (tcode_delete_pattern)\n" +
+                "- \"I like/dislike ...\" — remember a preference across all characters (tcode_save_preference)\n" +
+                "- \"forget that preference\" — delete a preference note (tcode_delete_preference)\n"
+            );
+        }
+
+        return sb.ToString();
     }
 
     public async ValueTask DisposeAsync()

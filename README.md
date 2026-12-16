@@ -85,6 +85,49 @@ hardware actually has in the module settings:
 Disabled channels are never included in the TCode lines sent to the device, so a device with only
 stroke and twist simply ignores the rest of the channel set.
 
+## Chat commands
+
+Type `/tcode help` in chat (the `/`, `!`, or `#` prefix is optional) to see the full command list
+in conversation.
+
+### Manual commands
+
+Commands you type yourself; they are executed immediately and the character reacts to them
+naturally in its reply.
+
+| Command | What it does |
+|---------|--------------|
+| `tcode help` | Show the full command list |
+| `tcode stop` | Stop all movement immediately |
+| `tcode connect` | Connect to the active device |
+| `tcode connect <name>` | Switch to another configured device and connect |
+| `tcode disconnect` | Disconnect from the device |
+| `tcode devices` | List the configured devices and the active one |
+| `tcode pattern <range> <position> <speed> [phase]` | Set the motion directly (values 0-100) |
+| `tcode pattern save <name>` | Save the current motion as a named pattern |
+| `tcode story on [interactive] [topic]` | Start story mode (`interactive` adds questions/decision points) |
+| `tcode story pause` / `tcode story resume` | Pause or continue a story |
+| `tcode story off` | End story mode |
+
+### AI commands
+
+You don't type these — just say what you want in natural words and the character acts, using the
+module's tools:
+
+| You say | The character uses |
+|---------|--------------------|
+| "move / tease / slow down ..." | `tcode_stroke` — drives the device channels |
+| "stop / pause" | `tcode_stop` — stops everything immediately |
+| "connect / disconnect" | `tcode_connect` / `tcode_disconnect` |
+| "tell me a story" | `tcode_story` — story mode |
+| "I like this, remember it" | `tcode_save_pattern` — saves the current motion (needs pattern memory) |
+| "forget that pattern" | `tcode_delete_pattern` (needs pattern memory) |
+| "I like / dislike ..." | `tcode_save_preference` — remembers it across all characters (needs pattern memory) |
+| "forget that preference" | `tcode_delete_preference` (needs pattern memory) |
+
+The memory commands are only available when **Remember patterns & preferences** is enabled in the
+module settings.
+
 ## Architecture
 
 ### Module Structure
