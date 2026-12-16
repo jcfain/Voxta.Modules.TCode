@@ -393,7 +393,7 @@ public sealed class TCodeChatAugmentationInstance(
                     "- If {{ user }} is not ready, be understanding and wait; don't bring it up again until they do.\n" +
                     "- If {{ user }} asks to stop or pause — in any words — call tcode_stop immediately, no confirmation needed.\n" +
                     "- If {{ user }} asks for a story in any words — 'tell me a story', 'story mode', 'something interactive', 'tell me a story about ...' — call tcode_story to start it. Asking for a story is consent to device movement during the story; the tool result and the story context explain the rest.\n" +
-                    "- {{ user }} can also control the device directly with manual commands: tcode stop, tcode connect, tcode disconnect, tcode pattern <range> <position> <speed> [phase], tcode pattern save <name>, tcode story on [interactive] [topic], tcode story pause, tcode story resume, tcode story off (they may be prefixed with / ! or #). When one of these appears, react to it naturally in your reply."
+                    "- {{ user }} can also control the device directly with manual commands: tcode stop, tcode connect [<name>], tcode disconnect, tcode devices, tcode pattern <range> <position> <speed> [phase], tcode pattern save <name>, tcode story on [interactive] [topic], tcode story pause, tcode story resume, tcode story off (they may be prefixed with / ! or #). 'tcode connect <name>' switches to another configured device and 'tcode devices' lists them. When one of these appears, react to it naturally in your reply."
             }
         };
 
@@ -1353,10 +1353,34 @@ public sealed class TCodeChatAugmentationInstance(
                     break;
 
                 case "connect":
-                    await tCodeService.Connect();
-                    outcome = tCodeService.IsConnected()
-                        ? "the user manually connected to the device"
-                        : "the user tried to connect but the device is not reachable";
+                    if (parts.Length >= 3)
+                    {
+                        // "/tcode connect <name>" — switch to another configured
+                        // device. Names may contain spaces, so everything after
+                        // the command is taken as the name.
+                        var targetName = string.Join(' ', parts[2..]).Trim();
+                        var switched = await tCodeService.SwitchDevice(targetName);
+                        outcome = switched
+                            ? $"the user manually switched to the device \"{targetName}\" and reconnected"
+                            : $"the user tried to switch to a device named \"{targetName}\" but no device with that name is configured (see /tcode devices)";
+                    }
+                    else
+                    {
+                        await tCodeService.Connect();
+                        outcome = tCodeService.IsConnected()
+                            ? "the user manually connected to the device"
+                            : "the user tried to connect but the device is not reachable";
+                    }
+                    break;
+
+                case "devices":
+                case "list":
+                    var deviceNames = tCodeService.GetDeviceNames();
+                    var currentDeviceName = tCodeService.GetSelectedDevice().Name;
+                    var joinedDeviceNames = string.Join(", ", deviceNames);
+                    outcome = deviceNames.Count > 0
+                        ? $"the configured TCode devices are: {joinedDeviceNames}; the active device is \"{currentDeviceName}\". Use /tcode connect <name> to switch."
+                        : "no TCode devices are configured yet (add them in the TCode module settings)";
                     break;
 
                 case "disconnect":
@@ -1423,7 +1447,7 @@ public sealed class TCodeChatAugmentationInstance(
                     break;
 
                 default:
-                    outcome = "the user typed an unknown /tcode command. Valid commands: stop, connect, disconnect, pattern <range> <position> <speed> [phase], pattern save <name>, story on [interactive] [topic], story off";
+                    outcome = "the user typed an unknown /tcode command. Valid commands: stop, connect [<name>], disconnect, devices, pattern <range> <position> <speed> [phase], pattern save <name>, story on [interactive] [topic], story off";
                     break;
             }
         }

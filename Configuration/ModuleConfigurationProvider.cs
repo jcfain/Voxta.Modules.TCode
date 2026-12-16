@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
 using Voxta.Abstractions.Registration;
 using Voxta.Abstractions.Security;
 using Voxta.Model.Shared.Forms;
@@ -7,22 +8,34 @@ using Voxta.Modules.TCode.Models;
 namespace Voxta.Modules.TCode.Configuration;
 
 /// <summary>
-/// Builds the TCode module settings page: device selection, connection settings,
-/// and per-channel controls generated from the selected device type.
+/// Builds the TCode module settings page: a list of configurable devices
+/// (each with its own type, connection and channel settings), a default-device
+/// picker, and the module-wide behavior settings. Devices are edited as rows in
+/// a FormArrayOfObjectsField; the default is chosen from a dropdown built from
+/// the saved device names. In chat, /tcode connect &lt;name&gt; switches the
+/// active device without leaving the conversation.
 /// </summary>
 [SuppressMessage("ReSharper", "MemberCanBePrivate.Global", Justification = "Fields are read back by services through ToSettings.")]
 public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IModuleConfigurationProvider
 {
     // Field names, kept as constants so services and the form always agree.
+    public const string DevicesFieldName = "Devices";
+    public const string DefaultDeviceFieldName = "DefaultDevice";
+    public const string AutoReplyDelayName = "AutoReplyDelay";
+    public const string EnablePatternMemoryName = "EnablePatternMemory";
+    public const string MaxIntervalName = "MaxInterval";
+    public const string MinIntervalName = "MinInterval";
+
+    // Per-device row field names. These are scoped inside each row of the
+    // devices array, so they never collide with the top-level fields; they are
+    // also reused when reading a legacy single-device configuration during
+    // migration.
+    public const string DeviceNameFieldName = "Name";
     public const string DeviceTypeName = "DeviceType";
     public const string ConnectionTypeName = "ConnectionType";
     public const string SerialPortName = "SerialPort";
     public const string NetworkAddressName = "NetworkAddress";
     public const string NetworkPortName = "NetworkPort";
-    public const string AutoReplyDelayName = "AutoReplyDelay";
-    public const string EnablePatternMemoryName = "EnablePatternMemory";
-    public const string MaxIntervalName = "MaxInterval";
-    public const string MinIntervalName = "MinInterval";
 
     // ---------- Channels ----------
 
@@ -45,60 +58,102 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
         (ChannelID.Vibe2,     "Vibe2",  "Vibrator 2", false, false),
     ];
 
+    // ---------- Choices shared by the device row template ----------
+
+    private static FormChoice[] DeviceTypeChoices() =>
+    [
+        new FormChoice(nameof(DeviceType.SSR1)),
+        new FormChoice(nameof(DeviceType.SSR2)),
+        new FormChoice(nameof(DeviceType.OSR2)),
+        new FormChoice(nameof(DeviceType.OSR6)),
+        new FormChoice(nameof(DeviceType.TVIBE)),
+    ];
+
+    private static FormChoice[] ConnectionTypeChoices() =>
+    [
+        new FormChoice(nameof(ConnectionType.Serial)),
+        new FormChoice(nameof(ConnectionType.UDP)),
+        new FormChoice(nameof(ConnectionType.WebSocket)),
+    ];
+
+    // ---------- Devices list ----------
+
     /// <summary>
-    /// Capability names are namespaced so they never collide with other modules'
-    /// forms. A device choice grants one capability per channel the device
-    /// physically has; every channel field requires its own capability, so the
-    /// client shows or hides the channel's controls live as the device selection
-    /// changes - no save and reopen needed.
+    /// The fields of ONE device row. Every device in the list is edited with
+    /// these. Channel fields are the union across device types; a device only
+    /// uses the channels its type actually has (the runtime ignores the rest),
+    /// so each row shows all of them.
     /// </summary>
-    private static string CapabilityFor(string prop) => "tcode." + prop.ToLowerInvariant();
-
-    /// <summary>ChannelID to settings property name, for mapping a device's channels to capabilities.</summary>
-    private static readonly Dictionary<ChannelID, string> ChannelPropById =
-        ChannelSpecs.ToDictionary(spec => spec.Id, spec => spec.Prop);
-
-    /// <summary>The capabilities a device type grants: one per channel it physically has.</summary>
-    private static FormCapability[] CapabilitiesFor(DeviceType type) =>
-        new Device(type).ChannelsMap.Keys
-            .Where(ChannelPropById.ContainsKey)
-            .Select(id => new FormCapability { Name = CapabilityFor(ChannelPropById[id]) })
-            .ToArray();
-
-    /// <summary>
-    /// All channel fields (the union across device types), keyed by field name.
-    /// The form always contains every one of them; the client hides the channels
-    /// the selected device does not have via their capability requirements.
-    /// </summary>
-    private static readonly Dictionary<string, FormField> ChannelFields = BuildChannelFields();
-
-    private static Dictionary<string, FormField> BuildChannelFields()
+    private static FormField[] BuildDeviceFieldTemplate()
     {
-        var fields = new Dictionary<string, FormField>();
-
-        foreach (var (id, prop, label, hasRange, enabledByDefault) in ChannelSpecs)
+        var fields = new List<FormField>
         {
-            var enabledName = prop + "Enabled";
-            var lower = label.ToLowerInvariant();
-            // Hidden unless the selected device physically has this channel.
-            var capability = new[] { CapabilityFor(prop) };
-
-            var enabled = new FormBooleanField
+            new FormTextField
             {
-                Name = enabledName,
+                Name = DeviceNameFieldName,
+                Label = "Device name",
+                Text = "A unique name for this device. The in-chat /tcode connect <name> command uses it.",
+                DefaultValue = "My device",
+            },
+            new FormChoicesField
+            {
+                Name = DeviceTypeName,
+                Label = "Device",
+                Text = "The TCode device model.",
+                DefaultValue = nameof(DeviceType.OSR2),
+                Choices = DeviceTypeChoices(),
+            },
+            new FormChoicesField
+            {
+                Name = ConnectionTypeName,
+                Label = "Connection",
+                Text = "How the Voxta server reaches this device.",
+                DefaultValue = nameof(ConnectionType.Serial),
+                Choices = ConnectionTypeChoices(),
+            },
+            new FormTextField
+            {
+                Name = SerialPortName,
+                Label = "Serial port",
+                Text = "Serial device path, e.g. /dev/ttyUSB0 on Linux or COM3 on Windows.",
+                DefaultValue = "/dev/ttyUSB0",
+                // A path on the server's disk: only admins may aim it.
+                AdminOnly = true,
+            },
+            new FormTextField
+            {
+                Name = NetworkAddressName,
+                Label = "Network address",
+                Text = "Host name or IP address used for UDP and WebSocket connections.",
+                DefaultValue = "tcode.local",
+            },
+            new FormIntField
+            {
+                Name = NetworkPortName,
+                Label = "Network port",
+                Text = "UDP or WebSocket port.",
+                DefaultValue = 80,
+                Min = 1,
+                Max = 65535,
+            },
+        };
+
+        foreach (var (_, prop, label, hasRange, enabledByDefault) in ChannelSpecs)
+        {
+            var lower = label.ToLowerInvariant();
+            fields.Add(new FormBooleanField
+            {
+                Name = prop + "Enabled",
                 Label = label,
                 Text = hasRange
                     ? $"Enable the {lower} channel and set how far it can travel."
                     : $"Enable the {lower} channel.",
                 DefaultValue = enabledByDefault,
-            }.HiddenUnless(capability);
+            });
 
             if (hasRange)
             {
-                // Grey the range sliders out while the channel is off.
-                enabled.EnablesFieldsOnActive = [prop + "Min", prop + "Max"];
-
-                fields[prop + "Min"] = new FormIntSliderField()
+                fields.Add(new FormIntSliderField
                 {
                     Name = prop + "Min",
                     Label = label + " minimum",
@@ -106,9 +161,8 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
                     DefaultValue = ChannelDefault.TCodeMin,
                     Min = ChannelDefault.TCodeMin,
                     Max = ChannelDefault.TCodeMax,
-                }.HiddenUnless(capability);
-
-                fields[prop + "Max"] = new FormIntSliderField()
+                });
+                fields.Add(new FormIntSliderField
                 {
                     Name = prop + "Max",
                     Label = label + " maximum",
@@ -116,14 +170,32 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
                     DefaultValue = ChannelDefault.TCodeMax,
                     Min = ChannelDefault.TCodeMin,
                     Max = ChannelDefault.TCodeMax,
-                }.HiddenUnless(capability);
+                });
             }
-
-            fields[enabledName] = enabled;
         }
 
-        return fields;
+        return [.. fields];
     }
+
+    /// <summary>
+    /// The devices list: one row per device, each edited with
+    /// <see cref="BuildDeviceFieldTemplate"/>. Users add, rename, disable and
+    /// remove rows; device names must be unique because /tcode connect matches
+    /// on them.
+    /// </summary>
+    public static readonly FormArrayOfObjectsField DevicesField = new()
+    {
+        Name = DevicesFieldName,
+        Label = "Devices",
+        Text = "Your TCode devices. Add a row for each device you own, set its type and connection, and enable/configure its channels. Choose the default below, or switch in chat with /tcode connect <name>.",
+        FieldTemplate = BuildDeviceFieldTemplate(),
+        ButtonLabel = "Add device",
+        AllowAddRemove = true,
+        AllowRename = true,
+        AllowDisable = true,
+        UniqueFields = [DeviceNameFieldName],
+        DefaultValue = "[]",
+    };
 
     // ---------- Behavior ----------
 
@@ -165,73 +237,6 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
         Max = 10_000,
     };
 
-    // ---------- Device ----------
-
-    public static readonly FormChoicesField DeviceTypeField = new()
-    {
-        Name = DeviceTypeName,
-        Label = "Device",
-        Text = "The TCode device model to control.",
-        DefaultValue = nameof(DeviceType.SSR2),
-        // Each choice grants the capabilities of the channels its device has,
-        // so the channel fields below appear live when it is picked.
-        Choices =
-        [
-            new FormChoice(nameof(DeviceType.SSR1)) { Capabilities = CapabilitiesFor(DeviceType.SSR1) },
-            new FormChoice(nameof(DeviceType.SSR2)) { Capabilities = CapabilitiesFor(DeviceType.SSR2) },
-            new FormChoice(nameof(DeviceType.OSR2)) { Capabilities = CapabilitiesFor(DeviceType.OSR2) },
-            new FormChoice(nameof(DeviceType.OSR6)) { Capabilities = CapabilitiesFor(DeviceType.OSR6) },
-            new FormChoice(nameof(DeviceType.TVIBE)) { Capabilities = CapabilitiesFor(DeviceType.TVIBE) },
-        ],
-    };
-
-    public static readonly FormChoicesField ConnectionTypeField = new()
-    {
-        Name = ConnectionTypeName,
-        Label = "Connection",
-        Text = "How the Voxta server reaches the device.",
-        DefaultValue = nameof(ConnectionType.Serial),
-        Choices =
-        [
-            new FormChoice(nameof(ConnectionType.Serial)),
-            new FormChoice(nameof(ConnectionType.UDP)),
-            new FormChoice(nameof(ConnectionType.WebSocket)),
-        ],
-        // SerialPort greys out while a network connection is picked;
-        // the network fields grey out while Serial is picked.
-        InactiveValue = nameof(ConnectionType.Serial),
-        EnablesFieldsOnActive = [NetworkAddressName, NetworkPortName],
-        DisablesFieldsOnActive = [SerialPortName],
-    };
-
-    public static readonly FormTextField SerialPortField = new()
-    {
-        Name = SerialPortName,
-        Label = "Serial port",
-        Text = "Serial device path, e.g. /dev/ttyUSB0 on Linux or COM3 on Windows.",
-        DefaultValue = "/dev/ttyUSB0",
-        // A path on the server's disk: only admins may aim it.
-        AdminOnly = true,
-    };
-
-    public static readonly FormTextField NetworkAddressField = new()
-    {
-        Name = NetworkAddressName,
-        Label = "Network address",
-        Text = "Host name or IP address used for UDP and WebSocket connections.",
-        DefaultValue = "tcode.local",
-    };
-
-    public static readonly FormIntField NetworkPortField = new()
-    {
-        Name = NetworkPortName,
-        Label = "Network port",
-        Text = "UDP or WebSocket port.",
-        DefaultValue = 80,
-        Min = 1,
-        Max = 65535,
-    };
-
     // ---------- Mapping ----------
 
     /// <summary>
@@ -239,81 +244,251 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
     /// </summary>
     public static TCodeModuleSettings ToSettings(ISettingsSource settings)
     {
-        var device = new UserDevice
+        var devices = ReadDevices(settings);
+
+        // Best-effort migration: if no devices are stored yet, try to build one
+        // from the legacy single-device fields so an existing configuration is
+        // not lost on upgrade.
+        if (devices.Count == 0)
         {
-            Name = "Default",
-            DeviceType = Enum.Parse<DeviceType>(settings.GetRequired(DeviceTypeField)),
-            ConnectionType = Enum.Parse<ConnectionType>(settings.GetRequired(ConnectionTypeField)),
-            SerialPort = settings.GetRequired(SerialPortField),
-            NetworkAddress = settings.GetOptional(NetworkAddressField) ?? "tcode.local",
-            NetworkPort = settings.GetRequired(NetworkPortField),
+            var legacy = ReadLegacyDevice(settings);
+            if (legacy != null)
+                devices.Add(legacy);
+        }
 
-            StrokeEnabled = GetChannelBool(settings, "StrokeEnabled", true),
-            StrokeMin = GetChannelInt(settings, "StrokeMin", 0),
-            StrokeMax = GetChannelInt(settings, "StrokeMax", 9999),
-            SurgeEnabled = GetChannelBool(settings, "SurgeEnabled", false),
-            SurgeMin = GetChannelInt(settings, "SurgeMin", 0),
-            SurgeMax = GetChannelInt(settings, "SurgeMax", 9999),
-            SwayEnabled = GetChannelBool(settings, "SwayEnabled", false),
-            SwayMin = GetChannelInt(settings, "SwayMin", 0),
-            SwayMax = GetChannelInt(settings, "SwayMax", 9999),
-            TwistEnabled = GetChannelBool(settings, "TwistEnabled", true),
-            TwistMin = GetChannelInt(settings, "TwistMin", 0),
-            TwistMax = GetChannelInt(settings, "TwistMax", 9999),
-            RollEnabled = GetChannelBool(settings, "RollEnabled", false),
-            RollMin = GetChannelInt(settings, "RollMin", 0),
-            RollMax = GetChannelInt(settings, "RollMax", 9999),
-            PitchEnabled = GetChannelBool(settings, "PitchEnabled", false),
-            PitchMin = GetChannelInt(settings, "PitchMin", 0),
-            PitchMax = GetChannelInt(settings, "PitchMax", 9999),
-            SuckEnabled = GetChannelBool(settings, "SuckEnabled", false),
-            LubeEnabled = GetChannelBool(settings, "LubeEnabled", false),
-            Vibe1Enabled = GetChannelBool(settings, "Vibe1Enabled", false),
-            Vibe2Enabled = GetChannelBool(settings, "Vibe2Enabled", false),
+        // Interval settings are module-wide; mirror them onto each device so the
+        // service can keep reading them off the selected device.
+        var maxInterval = settings.GetRequired(MaxIntervalField);
+        var minInterval = settings.GetRequired(MinIntervalField);
+        foreach (var device in devices)
+        {
+            device.MaxInterval = maxInterval;
+            device.MinInterval = minInterval;
+        }
 
-            MaxInterval = settings.GetRequired(MaxIntervalField),
-            MinInterval = settings.GetRequired(MinIntervalField),
-        };
+        // Resolve the default: the stored name when it still matches a device,
+        // else the first device.
+        var defaultName = settings.GetRawValue(DefaultDeviceFieldName);
+        if (string.IsNullOrWhiteSpace(defaultName) ||
+            !devices.Any(d => d.Name.Equals(defaultName, StringComparison.OrdinalIgnoreCase)))
+        {
+            defaultName = devices.FirstOrDefault()?.Name ?? string.Empty;
+        }
 
         return new TCodeModuleSettings
         {
-            Device = device,
+            Devices = devices,
+            DefaultDeviceName = defaultName,
             AutoReplyDelay = settings.GetRequired(AutoReplyDelayField),
             EnablePatternMemory = settings.GetRequired(EnablePatternMemoryField),
         };
     }
 
-    // Channel fields are generated dynamically, so they are read back as raw
-    // strings with explicit defaults instead of through the typed GetRequired
-    // overloads (which dispatch on the field's static type).
+    // ---------- Reading the devices list ----------
+    // The array field stores a JSON array of objects mapping each template field
+    // name to its value, plus a per-row "enabled" flag. Values are read
+    // defensively (case-insensitive keys, string-or-number tolerant) because the
+    // exact stored shape is produced by the client.
 
-    private static bool GetChannelBool(ISettingsSource settings, string name, bool defaultValue)
+    private static List<UserDevice> ReadDevices(ISettingsSource settings)
+    {
+        var result = new List<UserDevice>();
+        var raw = settings.GetRawValue(DevicesFieldName);
+        if (string.IsNullOrWhiteSpace(raw))
+            raw = DevicesField.DefaultValue ?? "[]";
+
+        try
+        {
+            using var doc = JsonDocument.Parse(raw);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+                return result;
+
+            foreach (var row in doc.RootElement.EnumerateArray())
+            {
+                var device = ParseDeviceRow(row);
+                if (device != null)
+                    result.Add(device);
+            }
+        }
+        catch (JsonException)
+        {
+            // Malformed stored value: fall through to the legacy migration.
+        }
+
+        return result;
+    }
+
+    private static UserDevice? ParseDeviceRow(JsonElement row)
+    {
+        if (row.ValueKind != JsonValueKind.Object)
+            return null;
+
+        // A row the user disabled in the UI is skipped entirely.
+        if (GetRowString(row, "enabled") is string enabled &&
+            enabled.Equals("false", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return new UserDevice
+        {
+            Name = GetRowString(row, DeviceNameFieldName) ?? "Device",
+            DeviceType = ParseEnum(GetRowString(row, DeviceTypeName), DeviceType.OSR2),
+            ConnectionType = ParseEnum(GetRowString(row, ConnectionTypeName), ConnectionType.Serial),
+            SerialPort = GetRowString(row, SerialPortName) ?? "/dev/ttyUSB0",
+            NetworkAddress = GetRowString(row, NetworkAddressName) ?? "tcode.local",
+            NetworkPort = GetRowInt(row, NetworkPortName) ?? 80,
+
+            StrokeEnabled = GetRowBool(row, "StrokeEnabled") ?? true,
+            StrokeMin = GetRowInt(row, "StrokeMin") ?? 0,
+            StrokeMax = GetRowInt(row, "StrokeMax") ?? 9999,
+            SurgeEnabled = GetRowBool(row, "SurgeEnabled") ?? false,
+            SurgeMin = GetRowInt(row, "SurgeMin") ?? 0,
+            SurgeMax = GetRowInt(row, "SurgeMax") ?? 9999,
+            SwayEnabled = GetRowBool(row, "SwayEnabled") ?? false,
+            SwayMin = GetRowInt(row, "SwayMin") ?? 0,
+            SwayMax = GetRowInt(row, "SwayMax") ?? 9999,
+            TwistEnabled = GetRowBool(row, "TwistEnabled") ?? true,
+            TwistMin = GetRowInt(row, "TwistMin") ?? 0,
+            TwistMax = GetRowInt(row, "TwistMax") ?? 9999,
+            RollEnabled = GetRowBool(row, "RollEnabled") ?? false,
+            RollMin = GetRowInt(row, "RollMin") ?? 0,
+            RollMax = GetRowInt(row, "RollMax") ?? 9999,
+            PitchEnabled = GetRowBool(row, "PitchEnabled") ?? false,
+            PitchMin = GetRowInt(row, "PitchMin") ?? 0,
+            PitchMax = GetRowInt(row, "PitchMax") ?? 9999,
+            SuckEnabled = GetRowBool(row, "SuckEnabled") ?? false,
+            LubeEnabled = GetRowBool(row, "LubeEnabled") ?? false,
+            Vibe1Enabled = GetRowBool(row, "Vibe1Enabled") ?? false,
+            Vibe2Enabled = GetRowBool(row, "Vibe2Enabled") ?? false,
+        };
+    }
+
+    /// <summary>
+    /// Best-effort migration of the legacy single-device configuration (the flat
+    /// DeviceType/ConnectionType/channel fields from before the devices list
+    /// existed). Returns null when there is nothing to migrate.
+    /// </summary>
+    private static UserDevice? ReadLegacyDevice(ISettingsSource settings)
+    {
+        var deviceType = settings.GetRawValue(DeviceTypeName);
+        var connection = settings.GetRawValue(ConnectionTypeName);
+        var serial = settings.GetRawValue(SerialPortName);
+        var networkAddress = settings.GetRawValue(NetworkAddressName);
+        var networkPort = settings.GetRawValue(NetworkPortName);
+
+        if (string.IsNullOrWhiteSpace(deviceType) && string.IsNullOrWhiteSpace(connection) &&
+            string.IsNullOrWhiteSpace(serial) && string.IsNullOrWhiteSpace(networkAddress) &&
+            string.IsNullOrWhiteSpace(networkPort))
+        {
+            return null;
+        }
+
+        return new UserDevice
+        {
+            Name = "Default",
+            DeviceType = ParseEnum(deviceType, DeviceType.OSR2),
+            ConnectionType = ParseEnum(connection, ConnectionType.Serial),
+            SerialPort = string.IsNullOrWhiteSpace(serial) ? "/dev/ttyUSB0" : serial,
+            NetworkAddress = string.IsNullOrWhiteSpace(networkAddress) ? "tcode.local" : networkAddress,
+            NetworkPort = int.TryParse(networkPort, out var port) ? port : 80,
+
+            StrokeEnabled = GetLegacyBool(settings, "StrokeEnabled", true),
+            StrokeMin = GetLegacyInt(settings, "StrokeMin", 0),
+            StrokeMax = GetLegacyInt(settings, "StrokeMax", 9999),
+            SurgeEnabled = GetLegacyBool(settings, "SurgeEnabled", false),
+            SurgeMin = GetLegacyInt(settings, "SurgeMin", 0),
+            SurgeMax = GetLegacyInt(settings, "SurgeMax", 9999),
+            SwayEnabled = GetLegacyBool(settings, "SwayEnabled", false),
+            SwayMin = GetLegacyInt(settings, "SwayMin", 0),
+            SwayMax = GetLegacyInt(settings, "SwayMax", 9999),
+            TwistEnabled = GetLegacyBool(settings, "TwistEnabled", true),
+            TwistMin = GetLegacyInt(settings, "TwistMin", 0),
+            TwistMax = GetLegacyInt(settings, "TwistMax", 9999),
+            RollEnabled = GetLegacyBool(settings, "RollEnabled", false),
+            RollMin = GetLegacyInt(settings, "RollMin", 0),
+            RollMax = GetLegacyInt(settings, "RollMax", 9999),
+            PitchEnabled = GetLegacyBool(settings, "PitchEnabled", false),
+            PitchMin = GetLegacyInt(settings, "PitchMin", 0),
+            PitchMax = GetLegacyInt(settings, "PitchMax", 9999),
+            SuckEnabled = GetLegacyBool(settings, "SuckEnabled", false),
+            LubeEnabled = GetLegacyBool(settings, "LubeEnabled", false),
+            Vibe1Enabled = GetLegacyBool(settings, "Vibe1Enabled", false),
+            Vibe2Enabled = GetLegacyBool(settings, "Vibe2Enabled", false),
+        };
+    }
+
+    // Row values are read case-insensitively and tolerate string or number JSON
+    // kinds, because the exact stored shape is produced by the client.
+
+    private static string? GetRowString(JsonElement row, string key)
+    {
+        foreach (var property in row.EnumerateObject())
+        {
+            if (!property.Name.Equals(key, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            return property.Value.ValueKind switch
+            {
+                JsonValueKind.String => property.Value.GetString(),
+                JsonValueKind.Number => property.Value.GetRawText(),
+                JsonValueKind.True => "true",
+                JsonValueKind.False => "false",
+                _ => property.Value.GetRawText(),
+            };
+        }
+
+        return null;
+    }
+
+    private static bool? GetRowBool(JsonElement row, string key)
+    {
+        var value = GetRowString(row, key);
+        if (value == null)
+            return null;
+        return value.Equals("true", StringComparison.OrdinalIgnoreCase) || value == "1";
+    }
+
+    private static int? GetRowInt(JsonElement row, string key)
+    {
+        var value = GetRowString(row, key);
+        return int.TryParse(value, out var parsed) ? parsed : null;
+    }
+
+    private static TEnum ParseEnum<TEnum>(string? value, TEnum fallback)
+        where TEnum : struct, Enum
+    {
+        return !string.IsNullOrWhiteSpace(value) && Enum.TryParse<TEnum>(value, true, out var parsed)
+            ? parsed
+            : fallback;
+    }
+
+    // Legacy channel fields are read back as raw strings with explicit defaults.
+
+    private static bool GetLegacyBool(ISettingsSource settings, string name, bool defaultValue)
     {
         var raw = settings.GetRawValue(name);
         return bool.TryParse(raw, out var value) ? value : defaultValue;
     }
 
-    private static int GetChannelInt(ISettingsSource settings, string name, int defaultValue)
+    private static int GetLegacyInt(ISettingsSource settings, string name, int defaultValue)
     {
         var raw = settings.GetRawValue(name);
         return int.TryParse(raw, out var value) ? value : defaultValue;
     }
 
     /// <summary>
-    /// Every field affects the long-lived device service, so any change reloads the module.
+    /// Every field affects the long-lived device service, so any change reloads
+    /// the module.
     /// </summary>
     public static string[] FieldsRequiringReload =>
     [
-        DeviceTypeField.Name,
-        ConnectionTypeField.Name,
-        SerialPortField.Name,
-        NetworkAddressField.Name,
-        NetworkPortField.Name,
+        DevicesFieldName,
+        DefaultDeviceFieldName,
         AutoReplyDelayField.Name,
         EnablePatternMemoryField.Name,
         MaxIntervalField.Name,
         MinIntervalField.Name,
-        .. ChannelFields.Keys,
     ];
 
     // ---------- Form ----------
@@ -324,37 +499,54 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
         CancellationToken cancellationToken
     )
     {
-        // Every channel field is always in the form; the client hides the ones the
-        // selected device does not have (capability requirements), so switching the
-        // Device dropdown updates the channels live without saving.
-        var channelFields = new List<FormField>();
-        foreach (var (_, prop, _, hasRange, _) in ChannelSpecs)
+        var devices = ReadDevices(settings);
+
+        var fields = new List<FormField>
         {
-            channelFields.Add(ChannelFields[prop + "Enabled"]);
-            if (hasRange)
+            FormTitleField.Create("Devices", text: "Each row is one TCode device you own. Add a row per device and set its type, connection and channels. The default device is activated when a chat starts; switch anytime in chat with /tcode connect <name>."),
+            DevicesField,
+        };
+
+        // The default-device picker only makes sense once at least one device
+        // exists (the form rejects a choices field with no options).
+        if (devices.Count > 0)
+        {
+            fields.Add(new FormChoicesField
             {
-                channelFields.Add(ChannelFields[prop + "Min"]);
-                channelFields.Add(ChannelFields[prop + "Max"]);
-            }
+                Name = DefaultDeviceFieldName,
+                Label = "Default device",
+                Text = "The device this module activates when a chat starts. You can still switch mid-chat with /tcode connect <name>.",
+                Choices = devices.Select(d => new FormChoice(d.Name)).ToArray(),
+                DefaultValue = ResolveDefaultName(settings, devices),
+            });
         }
 
-        FormField[] fields =
-        [
-            FormTitleField.Create("TCode Device", text: "The physical device the TCode augmentation controls."),
-            DeviceTypeField,
-            ConnectionTypeField,
-            SerialPortField,
-            NetworkAddressField,
-            NetworkPortField,
-            FormTitleField.Create("Channels", text: "Only the channels of the selected device are shown. Range sliders set the physical limits each channel may travel."),
-            .. channelFields,
-            FormTitleField.Create("Behavior"),
-            AutoReplyDelayField,
-            MaxIntervalField,
-            MinIntervalField,
-            EnablePatternMemoryField,
-        ];
+        fields.Add(FormTitleField.Create("Behavior"));
+        fields.Add(AutoReplyDelayField);
+        fields.Add(MaxIntervalField);
+        fields.Add(MinIntervalField);
+        fields.Add(EnablePatternMemoryField);
 
-        return Task.FromResult(FormBuilder.Build(fields));
+        FormField[] fieldArray = [.. fields];
+        return Task.FromResult(FormBuilder.Build(fieldArray));
+    }
+
+    /// <summary>
+    /// The default device to preselect in the dropdown: the stored name when it
+    /// still matches a configured device, else the first device.
+    /// </summary>
+    private static string ResolveDefaultName(ISettingsSource settings, List<UserDevice> devices)
+    {
+        if (devices.Count == 0)
+            return string.Empty;
+
+        var stored = settings.GetRawValue(DefaultDeviceFieldName);
+        if (!string.IsNullOrWhiteSpace(stored) &&
+            devices.Any(d => d.Name.Equals(stored, StringComparison.OrdinalIgnoreCase)))
+        {
+            return stored;
+        }
+
+        return devices[0].Name;
     }
 }

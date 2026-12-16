@@ -59,8 +59,8 @@ public class TCodeService
 
         // Placeholder until Initialize binds the real settings.
         _settings = new TCodeModuleSettings();
-        _selectedDevice = _settings.Device;
-        _device = new Device(_selectedDevice.DeviceType);
+        _selectedDevice = _settings.GetActiveDevice();
+        _device = new Device(_selectedDevice.DeviceType, _selectedDevice);
         _connectionHandler.ConnectedStateChange += OnConnectionChange;
     }
 
@@ -70,13 +70,14 @@ public class TCodeService
     public void Initialize(TCodeModuleSettings settings)
     {
         _settings = settings;
-        _selectedDevice = settings.Device;
+        _selectedDevice = settings.GetActiveDevice();
 
-        // The channel map depends on the device type, so rebuild it.
-        _device = new Device(_selectedDevice.DeviceType);
+        // The channel map depends on the device type, and the connection
+        // parameters travel with the device, so rebuild it from settings.
+        _device = new Device(_selectedDevice.DeviceType, _selectedDevice);
 
         InitSettings(_device, _selectedDevice);
-        _connectionHandler.Init(_selectedDevice.ConnectionType);
+        _connectionHandler.Init(_device.ConnectionType);
         _isInitialized = true;
 
         // NOTE: the update loop and the connection are deliberately NOT
@@ -96,18 +97,19 @@ public class TCodeService
     }
 
     /// <summary>
-    /// Connect to the configured device
+    /// Connect to the configured device. The connection parameters live on
+    /// the device object itself (copied from settings when it was built).
     /// </summary>
     public async Task Connect()
     {
         _disconnectRequested = false;
-        if (_selectedDevice.ConnectionType == ConnectionType.Serial && !_connectionHandler.IsConnected(ConnectionType.Serial))
+        if (_device.ConnectionType == ConnectionType.Serial && !_connectionHandler.IsConnected(ConnectionType.Serial))
         {
-            await _connectionHandler.Connect(_selectedDevice.ConnectionType, _selectedDevice.SerialPort);
+            await _connectionHandler.Connect(_device.ConnectionType, _device.SerialPort);
         }
-        else if (_selectedDevice.ConnectionType == ConnectionType.UDP || _selectedDevice.ConnectionType == ConnectionType.WebSocket)
+        else if (_device.ConnectionType == ConnectionType.UDP || _device.ConnectionType == ConnectionType.WebSocket)
         {
-            await _connectionHandler.Connect(_selectedDevice.ConnectionType, _selectedDevice.NetworkAddress, _selectedDevice.NetworkPort);
+            await _connectionHandler.Connect(_device.ConnectionType, _device.NetworkAddress, _device.NetworkPort);
         }
     }
 
@@ -405,6 +407,57 @@ public class TCodeService
     /// Get the currently selected device
     /// </summary>
     public UserDevice GetSelectedDevice() => _selectedDevice;
+
+    /// <summary>
+    /// All configured devices (from settings), in list order.
+    /// </summary>
+    public IReadOnlyList<UserDevice> GetDevices() => _settings.Devices;
+
+    /// <summary>
+    /// The names of all configured devices, for the /tcode devices command.
+    /// </summary>
+    public IReadOnlyList<string> GetDeviceNames() =>
+        _settings.Devices.Select(d => d.Name).ToList();
+
+    /// <summary>
+    /// Switch the active device to the named one: stop the current motion,
+    /// disconnect, rebuild the runtime device from the new profile, reset all
+    /// channel state (the new device is assumed disconnected and at rest), and
+    /// reconnect if a chat is actively using the module. Only one device is
+    /// ever connected at a time. Returns false when no device has that name.
+    /// </summary>
+    public async Task<bool> SwitchDevice(string name)
+    {
+        var target = _settings.Devices
+            .FirstOrDefault(d => d.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (target == null)
+        {
+            _logger.LogWarning("Cannot switch to TCode device '{Name}': no device with that name is configured", name);
+            return false;
+        }
+
+        // Stop any motion and drop the current connection before swapping.
+        HandleStop();
+        await Disconnect();
+
+        // Rebuild the runtime device from the new profile.
+        _selectedDevice = target;
+        _device = new Device(target.DeviceType, target);
+        InitSettings(_device, _selectedDevice);
+        _connectionHandler.Init(_device.ConnectionType);
+
+        // Clean slate: the new device is assumed disconnected and at rest.
+        ResetChannelState();
+
+        // Reconnect only if a chat is actively using the module; otherwise the
+        // new device simply becomes the one that connects on the next chat.
+        if (_activeChatCount > 0)
+            await Connect();
+
+        _logger.LogInformation("Switched TCode active device to {DeviceName} ({DeviceType})", target.Name, target.DeviceType);
+        StateChanged?.Invoke(this, EventArgs.Empty);
+        return true;
+    }
 
     /// <summary>
     /// Whether pattern memory is enabled in the module settings. When false the

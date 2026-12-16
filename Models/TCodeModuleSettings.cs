@@ -4,26 +4,35 @@ namespace Voxta.Modules.TCode.Models;
 
 /// <summary>
 /// Module configuration settings for TCode devices.
-/// Flat, single-device configuration rendered by the module settings form.
+/// Holds the list of configured devices (each edited as a row in the module
+/// settings' devices list) plus which one is the default. The runtime activates
+/// one device at a time; /tcode connect &lt;name&gt; in chat switches between them.
 /// </summary>
 public class TCodeModuleSettings
 {
     /// <summary>
-    /// The configured device: type, connection and per-channel settings.
+    /// The configured devices. Each entry is one physical TCode device the user
+    /// owns. The runtime activates one of them at a time (see
+    /// <see cref="GetActiveDevice"/>).
     /// </summary>
-    public UserDevice Device { get; set; } = new()
-    {
-        Name = "Default",
-        DeviceType = DeviceType.OSR2,
-        ConnectionType = ConnectionType.Serial,
-        SerialPort = "/dev/ttyUSB0",
-        NetworkAddress = "tcode.local",
-        NetworkPort = 8000,
-        StrokeEnabled = true,
-        StrokeMin = 0,
-        StrokeMax = 9999,
-        TwistEnabled = true,
-    };
+    public List<UserDevice> Devices { get; set; } = [];
+
+    /// <summary>
+    /// The name of the device activated by default when a chat starts. When it
+    /// is empty or matches no device, the first configured device is used.
+    /// </summary>
+    public string DefaultDeviceName { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The device the runtime should activate: the one named by
+    /// <see cref="DefaultDeviceName"/>, else the first configured device, else a
+    /// sensible built-in default (so the service never holds a null device even
+    /// before the user has configured anything).
+    /// </summary>
+    public UserDevice GetActiveDevice() =>
+        Devices.FirstOrDefault(d => d.Name.Equals(DefaultDeviceName, StringComparison.OrdinalIgnoreCase))
+        ?? Devices.FirstOrDefault()
+        ?? UserDevice.CreateDefault();
 
     /// <summary>
     /// Auto-reply delay in milliseconds (-1 to disable)
@@ -43,6 +52,26 @@ public class TCodeModuleSettings
 /// </summary>
 public class UserDevice
 {
+    /// <summary>
+    /// A sensible built-in device used as a fallback when nothing is configured
+    /// yet, so the service always has a valid device to build from.
+    /// </summary>
+    public static UserDevice CreateDefault() => new()
+    {
+        Name = "Default",
+        DeviceType = DeviceType.OSR2,
+        ConnectionType = ConnectionType.Serial,
+        SerialPort = "/dev/ttyUSB0",
+        NetworkAddress = "tcode.local",
+        NetworkPort = 80,
+        StrokeEnabled = true,
+        StrokeMin = 0,
+        StrokeMax = 9999,
+        TwistEnabled = true,
+        MaxInterval = 1000,
+        MinInterval = 100,
+    };
+
     [Required]
     public string Name { get; set; } = string.Empty;
 
