@@ -121,6 +121,39 @@ public sealed class TCodeChatAugmentationInstance(
         logger.LogInformation("Story mode paused (session {SessionId})", session.SessionId);
     }
 
+    /// <summary>
+    /// Pause an active story because the device connection dropped (for any
+    /// reason — unexpected link loss, or a deliberate disconnect). The story
+    /// state (topic, chunk count) is kept so it can be resumed later, and the
+    /// model is told to let {{ user }} know the story is on hold.
+    /// </summary>
+    private async Task PauseStoryForDisconnectAsync()
+    {
+        Story.Pause();
+        tCodeService.HandleStop();
+        await PushContextAsync();
+        logger.LogInformation(
+            "Story mode paused because the device disconnected (session {SessionId})",
+            session.SessionId
+        );
+
+        try
+        {
+            await session.SendSecretAsync(
+                "The TCode device disconnected, so the story has been paused and the device stopped. " +
+                "Let {{ user }} know the story is on hold — they can continue it any time by asking " +
+                "(you'll call tcode_story with action \"resume\"), but do NOT move the device for story " +
+                "purposes while it is disconnected.",
+                cancellationToken: session.Abort
+            );
+            await session.TriggerReplyAsync(session.Abort);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to announce story pause on disconnect");
+        }
+    }
+
     private async Task ResumeStoryAsync()
     {
         Story.Resume();
@@ -301,12 +334,23 @@ public sealed class TCodeChatAugmentationInstance(
         // Fire-and-forget: push the updated state so the model sees it on the next turn.
         _ = PushContextAsync();
 
-        // Unexpected disconnect (device powered off or link dropped, not a
-        // deliberate tcode_disconnect): let the character know right away and
-        // have it react, instead of waiting for the user's next message.
-        if (wasConnected && !isConnected && !tCodeService.DisconnectWasRequested)
+        // A running story goes on hold whenever the device connection drops —
+        // whether the link was lost unexpectedly or the disconnect was
+        // deliberate (tcode_disconnect / 'tcode disconnect'). The story's whole
+        // point is device movement, and it resumes when the connection is back.
+        if (wasConnected && !isConnected)
         {
-            _ = ReactToUnexpectedDisconnectAsync();
+            if (_storyEngine is { IsActive: true, IsPaused: false })
+            {
+                _ = PauseStoryForDisconnectAsync();
+            }
+            else if (!tCodeService.DisconnectWasRequested)
+            {
+                // Unexpected disconnect with no story running: let the character
+                // know right away and have it react, instead of waiting for the
+                // user's next message.
+                _ = ReactToUnexpectedDisconnectAsync();
+            }
         }
     }
 
@@ -507,16 +551,16 @@ public sealed class TCodeChatAugmentationInstance(
                     },
                     new FunctionArgumentDefinition
                     {
-                        Name = "interactive",
-                        Description = "true for an interactive story that asks {{ user }} for direction and waits for their reply before continuing; false for a story told continuously with automatic prompts to continue. Default false.",
-                        Type = FunctionArgumentType.Boolean,
+                        Name = "topic",
+                        Description = "Optional story topic or premise from {{ user }} (e.g. \"a space adventure\"). Omit to invent one yourself.",
+                        Type = FunctionArgumentType.String,
                         Required = false,
                     },
                     new FunctionArgumentDefinition
                     {
-                        Name = "topic",
-                        Description = "Optional story topic or premise from {{ user }} (e.g. \"a space adventure\"). Omit to invent one yourself.",
-                        Type = FunctionArgumentType.String,
+                        Name = "interactive",
+                        Description = "Set true for an INTERACTIVE story: each chunk ends with a question or decision point and the story waits for {{ user }} to reply before continuing. Leave false (default) for a CONTINUOUS story that flows on its own, chunk after chunk, without waiting. Only set true if {{ user }} explicitly asks for an interactive / choose-your-own story.",
+                        Type = FunctionArgumentType.Boolean,
                         Required = false,
                     },
                 ]),
@@ -1327,6 +1371,11 @@ public sealed class TCodeChatAugmentationInstance(
     {
         if (source.Kind != InboundTextKind.Message)
             return text;
+
+        // A real user message means an interactive story is NOT stalled (the
+        // user is actively participating), so reset the stall watchdog. This is
+        // a no-op unless an interactive story is active.
+        _storyEngine?.NotifyUserInput();
 
         var trimmed = text.Trim();
 

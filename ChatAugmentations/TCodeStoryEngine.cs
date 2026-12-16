@@ -40,6 +40,17 @@ public sealed class TCodeStoryEngine(
     public const int FallbackSeconds = 180;
 
     /// <summary>
+    /// Interactive stall safeguard: an interactive story waits for {{ user }} to
+    /// reply, so there is no completion-driven heartbeat. If the model ends a
+    /// chunk WITHOUT asking a question (the failure this guards against), the
+    /// story would hang forever. After this long with the story active and no
+    /// new user input, the engine force-continues the story once (re-prompting
+    /// the model with a nudge) so it cannot deadlock. Reset whenever {{ user }}
+    /// actually replies.
+    /// </summary>
+    public const int InteractiveStallSeconds = 120;
+
+    /// <summary>
     /// Watchdog window: if a chunk has been awaiting completion this long with
     /// no completion event, the heartbeat force-advances to the next chunk. This
     /// is the self-healing path that keeps a story alive when the client drops a
@@ -93,6 +104,24 @@ public sealed class TCodeStoryEngine(
     /// </summary>
     private bool _generationCompleted;
 
+    /// <summary>
+    /// Wall-clock ms of the last user input (or story start/resume), used by the
+    /// interactive stall watchdog. 0 means "not tracking".
+    /// </summary>
+    private long _lastUserInputMs;
+
+    /// <summary>
+    /// Guards the interactive stall watchdog so it fires at most once per stall
+    /// (reset when the user replies or the story is resumed).
+    /// </summary>
+    private bool _interactiveStallFired;
+
+    /// <summary>
+    /// Guards the single long-lived interactive stall watchdog loop so it is
+    /// started exactly once (on the first interactive Start/Resume).
+    /// </summary>
+    private bool _interactiveWatchdogStarted;
+
     // Bumped on pause/resume/stop so a tick that was already waiting out its
     // pause knows it has been superseded and must not fire.
     private int _scheduleGeneration;
@@ -115,8 +144,12 @@ public sealed class TCodeStoryEngine(
         _nextTickScheduled = false;
         _generationCompleted = false;
         _awaitingSinceMs = _awaitingCompletion ? Environment.TickCount64 : 0;
+        _lastUserInputMs = Environment.TickCount64;
+        _interactiveStallFired = false;
         ArmFallback();
         StartWatchdogOnce();
+        if (interactive)
+            StartInteractiveWatchdogOnce();
     }
 
     /// <summary>End the story (idempotent). Does not touch the device.</summary>
@@ -156,9 +189,13 @@ public sealed class TCodeStoryEngine(
         _nextTickScheduled = false;
         _generationCompleted = false;
         _awaitingSinceMs = _awaitingCompletion ? Environment.TickCount64 : 0;
+        _lastUserInputMs = Environment.TickCount64;
+        _interactiveStallFired = false;
         _scheduleGeneration++;
         ArmFallback();
         StartWatchdogOnce();
+        if (IsInteractive)
+            StartInteractiveWatchdogOnce();
     }
 
     /// <summary>The client started playing a spoken chunk of a message.</summary>
@@ -284,6 +321,88 @@ public sealed class TCodeStoryEngine(
         });
     }
 
+    /// <summary>
+    /// Records that {{ user }} just said something (or the story was otherwise
+    /// interacted with). This resets the interactive stall watchdog: a fresh
+    /// reply means the story is not stalled.
+    /// </summary>
+    public void NotifyUserInput()
+    {
+        if (!IsActive || !IsInteractive || IsPaused)
+            return;
+
+        _lastUserInputMs = Environment.TickCount64;
+        _interactiveStallFired = false;
+    }
+
+    /// <summary>
+    /// Starts the interactive stall watchdog the first time an interactive
+    /// story begins, so it runs for the whole life of the engine without being
+    /// re-armed per chunk.
+    /// </summary>
+    private void StartInteractiveWatchdogOnce()
+    {
+        if (_interactiveWatchdogStarted)
+            return;
+        _interactiveWatchdogStarted = true;
+        InteractiveWatchdogLoop();
+    }
+
+    /// <summary>
+    /// Self-healing watchdog for INTERACTIVE stories. An interactive story has
+    /// no completion-driven heartbeat — it waits for {{ user }} to reply — so if
+    /// the model ends a chunk WITHOUT asking a question, nothing would ever
+    /// prompt it again and the story would hang forever. This loop watches for
+    /// that: if the story is active, interactive, not paused, and {{ user }} has
+    /// been silent for <see cref="InteractiveStallSeconds"/> without a reply, it
+    /// force-continues the story once (re-prompting the model with a nudge to
+    /// ask a question or carry on). It fires at most once per stall and is reset
+    /// whenever {{ user }} actually replies.
+    /// </summary>
+    private void InteractiveWatchdogLoop()
+    {
+        var token = _cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(5), token);
+
+                    if (!IsActive || !IsInteractive || IsPaused)
+                        continue;
+                    if (_interactiveStallFired || _lastUserInputMs == 0)
+                        continue;
+
+                    var waitedMs = Environment.TickCount64 - _lastUserInputMs;
+                    if (waitedMs >= InteractiveStallSeconds * 1000L)
+                    {
+                        _interactiveStallFired = true;
+                        logger.LogInformation(
+                            "Interactive story stalled (no user reply for {Waited:F0}s); nudging the model to continue",
+                            waitedMs / 1000.0
+                        );
+                        try
+                        {
+                            await onBeforeChunkAsync();
+                            await session.TriggerReplyAsync(token);
+                        }
+                        catch (Exception ex)
+                        {
+                            logger.LogWarning(ex, "Interactive stall nudge failed");
+                        }
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Stopped or disposed.
+            }
+        });
+    }
+
     private async Task ScheduleNextAsync()
     {
         if (!IsActive || IsInteractive || IsPaused || _nextTickScheduled)
@@ -365,18 +484,37 @@ public sealed class TCodeStoryEngine(
             ? "an engaging story of your own invention"
             : $"the story {{ user }} asked for: {Topic}";
 
+        // The two story modes have opposite contracts, so make the active one
+        // unmistakable: a mode-labeled header plus a single bold contract line
+        // that states exactly what to do at the end of a chunk. This removes any
+        // ambiguity about whether the story continues on its own or waits.
+        var modeBanner = IsInteractive
+            ? "**Story Mode — ACTIVE · INTERACTIVE (chunk {Chunk})**\n"
+            : "**Story Mode — ACTIVE · CONTINUOUS (chunk {Chunk})**\n";
+
+        var contract = IsInteractive
+            ? "CONTRACT (interactive): tell ONE chunk, end it with a question or decision point, then STOP and wait for {{ user }} to reply. You will NOT be prompted again automatically — {{ user }} drives the pace by answering.\n"
+            : $"CONTRACT (continuous): tell chunk after chunk — after each chunk finishes being spoken you will be prompted again after a short pause (about {MinPauseSeconds}–{MaxPauseSeconds} seconds). NEVER stop to wait for {{ user }} to keep the story going; only end it when the story reaches a satisfying close (then call tcode_story with action \"stop\").\n";
+
         var continuation = IsInteractive
-            ? "- This is an INTERACTIVE story: end every chunk with a question or a decision point for {{ user }}, then WAIT for their reply. You will NOT be prompted automatically; when {{ user }} answers, continue the story from their choice.\n"
-            : $"- After each chunk finishes being spoken, you will be prompted again after a short pause (about {MinPauseSeconds}–{MaxPauseSeconds} seconds). Keep going until the story reaches a satisfying close, then call tcode_story with action \"stop\".\n";
+            ? "- End every chunk with a question or a decision point for {{ user }}, then genuinely stop and wait. When {{ user }} answers, continue the story from their choice.\n"
+            : $"- Keep going chunk after chunk until the story reaches a satisfying close, then call tcode_story with action \"stop\".\n";
+
+        var interactiveStallRule = IsInteractive
+            ? "- You MUST end every chunk with a real question or decision point — never end a chunk with a statement or a promise like 'I'll take care of the rest' that leaves {{ user }} with nothing to respond to. If you find yourself about to stop without asking anything, ask {{ user }} a question first.\n"
+            : "";
 
         return
-            $"**Story Mode — ACTIVE (chunk {ChunkCount + 1})**\n" +
+            modeBanner
+                .Replace("{Chunk}", (ChunkCount + 1).ToString()) +
             $"You are telling {{ user }} a story: {topicLine}.\n" +
+            contract +
             "- Vary your chunk length with the story's rhythm: quick, punchy chunks (1–2 sentences) for action, tension or surprises; longer, flowing chunks (3–5 sentences) for calm, descriptive or emotional moments. Every chunk is still one beat — never a whole chapter.\n" +
             "- Each chunk advances the plot.\n" +
             "- Set the device's rhythm ONCE per chunk: call tcode_stroke at most one time for this whole chunk — pick the pattern that matches the scene's mood (slow, soft and gentle for calm moments; faster, deeper and stronger for intense or exciting ones) — then narrate the chunk. Do NOT call tcode_stroke again mid-chunk or after the first call; one call per chunk is enough. Carrying the pattern across chunks is fine — you only need a new call when the mood genuinely changes.\n" +
             "- The pattern you set applies while THIS chunk is being spoken — the device starts moving as your chunk begins. Choose it for this chunk's overall mood, and shift it from chunk to chunk as the story's intensity rises and falls, so the movement always mirrors what is being said right now. Short action beats can pair with a quick pattern change; long calm stretches with one sustained, steady pattern.\n" +
             continuation +
+            interactiveStallRule +
             "- If {{ user }} says something mid-story, respond briefly in character, then continue or follow their lead.\n" +
             "- If {{ user }} asks for a break or wants to pause — 'hold on', 'let's finish this later', 'I need a break' — in any words — call tcode_story with action \"pause\"; the device stops and the story waits for them.\n" +
             "- Asking for a story was {{ user }}'s consent to device movement during the story — no re-confirmation needed. tcode_stop (or the manual 'tcode stop' command) always overrides everything.\n" +
