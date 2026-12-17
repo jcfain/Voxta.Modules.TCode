@@ -511,7 +511,7 @@ public sealed class TCodeStoryEngine(
             contract +
             "- Vary your chunk length with the story's rhythm: quick, punchy chunks (1–2 sentences) for action, tension or surprises; longer, flowing chunks (3–5 sentences) for calm, descriptive or emotional moments. Every chunk is still one beat — never a whole chapter.\n" +
             "- Each chunk advances the plot.\n" +
-            "- Set the device's rhythm ONCE per chunk: call tcode_stroke at most one time for this whole chunk — pick the pattern that matches the scene's mood (slow, soft and gentle for calm moments; faster, deeper and stronger for intense or exciting ones) — then narrate the chunk. Do NOT call tcode_stroke again mid-chunk or after the first call; one call per chunk is enough. Carrying the pattern across chunks is fine — you only need a new call when the mood genuinely changes.\n" +
+            "- Match the device's rhythm to the scene: call tcode_stroke to set or shift the pattern as the mood calls for it — a steady pattern for a calm stretch, a change when the scene intensifies or softens. You can call it more than once as the story's texture evolves; let the narration drive when the motion shifts, rather than locking one pattern for a whole long passage.\n" +
             "- The pattern you set applies while THIS chunk is being spoken — the device starts moving as your chunk begins. Choose it for this chunk's overall mood, and shift it from chunk to chunk as the story's intensity rises and falls, so the movement always mirrors what is being said right now. Short action beats can pair with a quick pattern change; long calm stretches with one sustained, steady pattern.\n" +
             continuation +
             interactiveStallRule +
