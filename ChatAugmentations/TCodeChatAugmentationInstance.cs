@@ -76,6 +76,9 @@ public sealed class TCodeChatAugmentationInstance(
 
     private async Task StartStoryAsync(string? topic, bool interactive)
     {
+        // A new story supersedes any pending deferred device stop from a
+        // previous story, so cancel it before starting.
+        Story.CancelDeferredDeviceStop();
         Story.Start(topic, interactive);
         await PushContextAsync();
         logger.LogInformation(
@@ -90,10 +93,15 @@ public sealed class TCodeChatAugmentationInstance(
         if (!Story.IsActive)
             return;
 
-        Story.Stop();
-
-        // The story tied the movement to its cadence; ending it ends the motion.
-        tCodeService.HandleStop();
+        // Stop the story state immediately, but defer the device stop so the
+        // final chunk's text can finish printing (or its speech finish) before
+        // the motion cuts out. With speech disabled the device would otherwise
+        // stop the instant the model finishes generating the ending.
+        _ = Story.StopAndDeferDeviceStopAsync(() =>
+        {
+            tCodeService.HandleStop();
+            return Task.CompletedTask;
+        });
 
         await PushContextAsync();
         logger.LogInformation("Story mode ended ({Reason})", reason);
@@ -162,23 +170,25 @@ public sealed class TCodeChatAugmentationInstance(
         CancellationToken cancellationToken
     )
     {
-        // Only track events while a story is actually running; don't create
-        // the engine just because events arrived.
-        if (_storyEngine is not { IsActive: true })
+        // SpeechComplete must reach the engine even after the story has stopped so
+        // a deferred device stop (waiting for the final message to finish printing)
+        // can fire. Other events are only tracked while a story is actually
+        // running; don't create the engine just because events arrived.
+        if (e is not SpeechCompleteActionScriptEvent && _storyEngine is not { IsActive: true })
             return Task.CompletedTask;
 
         switch (e)
         {
             case SpeechStartActionScriptEvent:
-                _storyEngine.OnSpeechStart();
+                _storyEngine?.OnSpeechStart();
                 break;
 
             case GeneratingCompleteActionScriptEvent:
-                _storyEngine.OnGeneratingComplete();
+                _storyEngine?.OnGeneratingComplete();
                 break;
 
             case SpeechCompleteActionScriptEvent:
-                _storyEngine.OnSpeechComplete();
+                _storyEngine?.OnSpeechComplete();
                 break;
         }
 

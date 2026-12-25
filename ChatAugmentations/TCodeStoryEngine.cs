@@ -111,6 +111,29 @@ public sealed class TCodeStoryEngine(
     private bool _nextTickScheduled;
 
     /// <summary>
+    /// A "stop the device" action deferred until the current (final) chunk has
+    /// finished printing/being spoken. The story state stops immediately; only the
+    /// device stop waits. The stop fires when the final message's playback
+    /// completes (SpeechComplete), with a safety-net fallback if no completion
+    /// event ever arrives.
+    /// </summary>
+    private CancellationTokenSource? _deferredDeviceStopCts;
+
+    /// <summary>
+    /// Set while a device stop is waiting for the final message to finish
+    /// printing. Cleared once the stop fires or is cancelled.
+    /// </summary>
+    private bool _pendingDeviceStop;
+
+    /// <summary>
+    /// Safety-net ceiling for a deferred device stop: if the final message never
+    /// reports playback completion (e.g. a client that doesn't send speech events),
+    /// stop the device after this long anyway. Generous on purpose - the normal
+    /// path is the SpeechComplete event, not this timer.
+    /// </summary>
+    public int DeviceStopFallbackSeconds { get; set; } = 20;
+
+    /// <summary>
     /// Set when the current chunk's reply finished generating. The watchdog only
     /// force-advances once generation is done (so a slow, long generation isn't
     /// cut short) but the SpeechComplete event never arrived.
@@ -172,6 +195,71 @@ public sealed class TCodeStoryEngine(
         IsActive = false;
         _scheduleGeneration++;
         CancelSpeechGrace();
+    }
+
+    /// <summary>
+    /// Stops the story state immediately, then defers the device stop until the
+    /// final chunk has finished printing/being spoken. The device stop fires when
+    /// the final message's playback completes (see <see cref="OnSpeechComplete"/>),
+    /// or after <see cref="DeviceStopFallbackSeconds"/> if no completion event
+    /// ever arrives. The returned task completes once the device stop has fired.
+    /// </summary>
+    /// <param name="stopDevice">Callback that stops the device.</param>
+    public Task StopAndDeferDeviceStopAsync(Func<Task> stopDevice)
+    {
+        Stop();
+
+        _deferredDeviceStopCts?.Cancel();
+        _deferredDeviceStopCts?.Dispose();
+        var cts = _deferredDeviceStopCts = new CancellationTokenSource();
+        var token = cts.Token;
+        _pendingDeviceStop = true;
+
+        return Task.Run(async () =>
+        {
+            try
+            {
+                // Wait for the final message's playback to complete. OnSpeechComplete
+                // cancels this token once it fires the stop; the fallback timer is a
+                // safety net for clients that never report playback completion.
+                using var fallbackCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                fallbackCts.CancelAfter(TimeSpan.FromSeconds(DeviceStopFallbackSeconds));
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, fallbackCts.Token);
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                {
+                    // Fallback ceiling reached without a completion event.
+                }
+
+                if (token.IsCancellationRequested)
+                    return; // Superseded by a newer stop or disposal.
+
+                _pendingDeviceStop = false;
+                await stopDevice();
+            }
+            catch (OperationCanceledException)
+            {
+                // Superseded by a newer stop or disposal.
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Deferred device stop failed");
+            }
+        });
+    }
+
+    /// <summary>
+    /// Cancels any pending deferred device stop (e.g. the story was restarted
+    /// or the augmentation is being disposed before the stop fired).
+    /// </summary>
+    public void CancelDeferredDeviceStop()
+    {
+        _pendingDeviceStop = false;
+        _deferredDeviceStopCts?.Cancel();
+        _deferredDeviceStopCts?.Dispose();
+        _deferredDeviceStopCts = null;
     }
 
     /// <summary>
@@ -248,6 +336,14 @@ public sealed class TCodeStoryEngine(
     /// <summary>The client finished playing a message.</summary>
     public void OnSpeechComplete()
     {
+        // The final chunk's playback just finished. If a device stop is deferred
+        // waiting for this, fire it now (the text has finished printing/playing).
+        if (_pendingDeviceStop)
+        {
+            _pendingDeviceStop = false;
+            _deferredDeviceStopCts?.Cancel();
+        }
+
         if (!IsActive || IsPaused || !_awaitingCompletion)
             return;
 
@@ -614,6 +710,7 @@ public sealed class TCodeStoryEngine(
         _fallbackCts?.Cancel();
         _fallbackCts?.Dispose();
         CancelSpeechGrace();
+        CancelDeferredDeviceStop();
         _cts.Cancel();
         _cts.Dispose();
     }
