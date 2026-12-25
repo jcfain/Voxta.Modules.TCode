@@ -224,11 +224,12 @@ public class TCodeService
             channel.Timer = 0;
             channel.LastTimer = 0;
             channel.LastTCode = "";
+            channel.LastSentTCode = null;
+            channel.LastPhaseSegment = null;
             channel.Unlock();
         }
 
         _phaseClock = 0;
-        _lastSentTCode = "";
         _logger.LogInformation("TCode channel state reset to defaults (device assumed disconnected at rest)");
     }
 
@@ -603,8 +604,6 @@ public class TCodeService
     /// </summary>
     public string LastSentTCode => _lastSentTCode;
     private string _lastSentTCode = "";
-    // Last string pushed by the update loop, used to skip identical resends.
-    private string? _lastLoopTCode = null;
 
     /// <summary>
     /// Send a TCode string to the device and record it for diagnostics.
@@ -622,11 +621,19 @@ public class TCodeService
         // A fresh connection clears the intentional-disconnect marker, so a
         // later unexpected drop is still reported to the chat.
         if (e.State == ConnectState.Connected)
+        {
             _disconnectRequested = false;
-        else
-            // Force the update loop to resend the current value once the
-            // connection is back, even if it hasn't changed since the last send.
-            _lastLoopTCode = null;
+
+            // Delta-only sending means the device may have missed values while
+            // it was disconnected (or a message was lost on the wireless link).
+            // Force every channel to re-send its current value once, even if it
+            // hasn't changed since the last send.
+            foreach (var channel in _device.ChannelsMap.Values)
+            {
+                channel.LastSentTCode = null;
+                channel.LastPhaseSegment = null;
+            }
+        }
 
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -702,7 +709,6 @@ public class TCodeService
     private async Task UpdateTCode(CancellationToken cancellationToken)
     {
         _logger.LogInformation("Starting TCode update loop");
-        var tcode = new StringBuilder();
         var watch = System.Diagnostics.Stopwatch.StartNew();
         int period = 10;
         _phaseClockLastMs = watch.ElapsedMilliseconds;
@@ -735,6 +741,13 @@ public class TCodeService
                 _phaseClock %= 1.0;
             }
             
+            // Delta-only sending (the link is wireless, so keep it minimal):
+            // each channel's command is put on the wire exactly once — when its
+            // value changes — and never re-sent. Multiple channels that changed
+            // in the same tick are batched into one space-separated message.
+            var tcode = new StringBuilder();
+            var hasChannel = false;
+            
             foreach (var channelKV in _device.ChannelsMap)
             {
                 var channel = channelKV.Value;
@@ -742,35 +755,34 @@ public class TCodeService
                     continue;
                     
                 channel.Lock();
+                string? command = null;
                 if (channel.Target.Speed > 0)
                 {
                     if (channel.Phase > 0 && strokeChannel != null && strokeChannel.Target.Speed > 0)
                     {
-                        // Phase-locked channel: slaved to the stroke's rhythm.
-                        // Sample the shared clock with this channel's phase
-                        // offset added, and interpolate smoothly across the
-                        // range (the firmware's G0/I smoothing handles the
-                        // actual motion between the points we stream).
+                        // Phase-locked channel: slaved to the stroke's rhythm via
+                        // the shared phase clock, like the xtp timer-offset
+                        // approach. The channel only toggles between its two
+                        // endpoints when it crosses a half-cycle boundary — once
+                        // per half-cycle, offset from the stroke by the phase
+                        // value. The firmware's I command interpolates between
+                        // the endpoints, so no per-tick streaming is needed.
                         var phase = (_phaseClock + channel.Phase) % 1.0;
-                        
-                        // Triangle wave over the cycle: 0 -> 1 -> 0. The first
-                        // half maps bottom->top, the second half top->bottom.
-                        int value;
-                        if (phase < 0.5)
-                            value = (int)(channel.Target.Bottom + (channel.Target.Top - channel.Target.Bottom) * (phase * 2.0));
-                        else
-                            value = (int)(channel.Target.Top + (channel.Target.Bottom - channel.Target.Top) * ((phase - 0.5) * 2.0));
-                        
-                        // Keep AtTop in sync so diagnostics and any consumers
-                        // see which end of the range the channel is at.
-                        channel.AtTop = phase >= 0.25 && phase < 0.75;
-                        
-                        channel.LastTCode = GetTCode(channelKV.Key, value, (int)channel.Target.Speed);
-                        tcode.Append(channel.LastTCode);
-                        
-                        if (!_device.ChannelsMap.Last().Equals(channelKV))
+                        var segment = phase < 0.5 ? "up" : "down";
+                        if (segment != channel.LastPhaseSegment)
                         {
-                            tcode.Append(' ');
+                            channel.LastPhaseSegment = segment;
+                            // "up" = moving toward Top, "down" = toward Bottom.
+                            // Send the endpoint the channel is heading to, with
+                            // the STROKE's half-cycle time as the I interval so
+                            // the firmware's interpolation stays locked to the
+                            // stroke's rhythm (this channel's own Speed is
+                            // ignored while phase-locked).
+                            var interval = (int)strokeChannel.Target.Speed;
+                            command = GetTCode(channelKV.Key,
+                                (int)(segment == "up" ? channel.Target.Top : channel.Target.Bottom),
+                                interval);
+                            channel.AtTop = segment == "up";
                         }
                     }
                     else
@@ -780,46 +792,38 @@ public class TCodeService
                         // channel's OWN speed, exactly as before phase was
                         // introduced. The firmware interpolates between the
                         // streamed endpoints (G0/I smoothing).
-                        if (watch.ElapsedMilliseconds - channel.LastTimer > channel.Target.Speed)
+                        if (nowMs - channel.LastTimer > channel.Target.Speed)
                         {
-                            channel.LastTimer = watch.ElapsedMilliseconds;
+                            channel.LastTimer = nowMs;
                             // Match the original TCode.Voxta provider: compute the
                             // endpoint with the CURRENT AtTop, THEN flip, so the
                             // channel starts at Bottom (AtTop=false) on its first
                             // peak. The port had flipped first, swapping the start.
-                            channel.LastTCode = GetTCode(channelKV.Key,
+                            command = GetTCode(channelKV.Key,
                                 (int)(channel.AtTop ? channel.Target.Top : channel.Target.Bottom),
                                 (int)channel.Target.Speed);
                             channel.AtTop = !channel.AtTop;
                         }
-                        
-                        tcode.Append(channel.LastTCode);
-                        
-                        if (!_device.ChannelsMap.Last().Equals(channelKV))
-                        {
-                            tcode.Append(' ');
-                        }
                     }
+                }
+                
+                // Only a NEW command crosses the wire — a channel whose value
+                // hasn't changed since its last send contributes nothing.
+                if (command != null && command != channel.LastSentTCode)
+                {
+                    channel.LastSentTCode = command;
+                    if (hasChannel)
+                        tcode.Append(' ');
+                    tcode.Append(command);
+                    hasChannel = true;
                 }
                 channel.Unlock();
             }
             
-            if (tcode.Length > 0)
+            if (hasChannel)
             {
-                var tcodeString = tcode.ToString();
-                // The loop runs every 10ms, but independent channels only change
-                // value at half-oscillation peaks. Resending the identical string
-                // 100x/sec floods the device's websocket (the firmware echoes
-                // every inbound message back as a log line), so only send when
-                // the string actually changed. Phase-locked channels interpolate
-                // every tick, so those still stream as before.
-                if (tcodeString != _lastLoopTCode)
-                {
-                    _lastLoopTCode = tcodeString;
-                    SendTCode(tcodeString);
-                }
+                SendTCode(tcode.ToString());
             }
-            tcode.Clear();
             
             await Task.Delay(period, cancellationToken);
         }

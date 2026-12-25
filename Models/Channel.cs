@@ -259,6 +259,20 @@ namespace Voxta.Modules.TCode.Models
         /// being stopped. Null until first set.
         /// </summary>
         public int? LastRange;
+        /// <summary>
+        /// The last TCode command string this channel sent to the device. The
+        /// update loop only sends a channel's command when this value changes,
+        /// so each unique value crosses the (wireless) link exactly once.
+        /// Null until first set (forces an initial send).
+        /// </summary>
+        public string? LastSentTCode = null;
+        /// <summary>
+        /// The phase-clock segment this channel last emitted ("up" = moving
+        /// bottom->top, "down" = top->bottom). Used to fire exactly one toggle
+        /// per half-cycle for phase-locked channels instead of streaming a new
+        /// value every tick. Null until first set.
+        /// </summary>
+        public string? LastPhaseSegment = null;
         private string m_rangeDescription = "";
         private string m_positionDescription = "";
         private string m_speedDescription = "";
