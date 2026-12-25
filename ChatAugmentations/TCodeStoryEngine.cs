@@ -59,12 +59,25 @@ public sealed class TCodeStoryEngine(
     /// </summary>
     public const int WatchdogSeconds = 45;
 
+    /// <summary>
+    /// Grace window after a chunk's generation completes, used to tell a TTS
+    /// pipeline apart from a text-only one. When generation finishes we don't yet
+    /// know whether speech will play: if <c>SpeechStart</c> arrives within this
+    /// window the chunk is being spoken and we wait for <c>SpeechComplete</c>; if
+    /// the window expires with no speech, there is no TTS and the chunk can
+    /// advance now. This prevents the heartbeat from running ahead of delivery
+    /// (which previously double-advanced <see cref="ChunkCount"/> and made stories
+    /// end in half the beats).
+    /// </summary>
+    public const int SpeechGraceSeconds = 4;
+
     /// <summary>Safety cap so a story cannot run forever.</summary>
     public const int MaxChunks = 40;
 
     private readonly CancellationTokenSource _cts = new();
     private readonly Random _random = new();
     private CancellationTokenSource? _fallbackCts;
+    private CancellationTokenSource? _speechGraceCts;
 
     /// <summary>
     /// Guards the single long-lived watchdog loop so it is started exactly once
@@ -146,6 +159,7 @@ public sealed class TCodeStoryEngine(
         _awaitingSinceMs = _awaitingCompletion ? Environment.TickCount64 : 0;
         _lastUserInputMs = Environment.TickCount64;
         _interactiveStallFired = false;
+        CancelSpeechGrace();
         ArmFallback();
         StartWatchdogOnce();
         if (interactive)
@@ -157,6 +171,7 @@ public sealed class TCodeStoryEngine(
     {
         IsActive = false;
         _scheduleGeneration++;
+        CancelSpeechGrace();
     }
 
     /// <summary>
@@ -171,6 +186,7 @@ public sealed class TCodeStoryEngine(
         IsPaused = true;
         _scheduleGeneration++;
         _nextTickScheduled = false;
+        CancelSpeechGrace();
     }
 
     /// <summary>
@@ -192,6 +208,7 @@ public sealed class TCodeStoryEngine(
         _lastUserInputMs = Environment.TickCount64;
         _interactiveStallFired = false;
         _scheduleGeneration++;
+        CancelSpeechGrace();
         ArmFallback();
         StartWatchdogOnce();
         if (IsInteractive)
@@ -202,7 +219,12 @@ public sealed class TCodeStoryEngine(
     public void OnSpeechStart()
     {
         if (IsActive && !IsPaused && _awaitingCompletion)
+        {
             _speechStarted = true;
+            // TTS is delivering this chunk: cancel the no-TTS grace timer so the
+            // chunk advances on SpeechComplete instead.
+            CancelSpeechGrace();
+        }
     }
 
     /// <summary>A reply finished generating (or was cancelled).</summary>
@@ -213,10 +235,14 @@ public sealed class TCodeStoryEngine(
 
         _generationCompleted = true;
 
-        // With TTS, generation finishing doesn't mean the chunk was heard yet;
-        // wait for SpeechComplete. Without speech events the fallback covers it.
+        // Generation finishing doesn't mean the chunk was heard yet. If speech
+        // has already started (streaming TTS), wait for SpeechComplete. Otherwise
+        // arm a short grace: if SpeechStart arrives we're in a TTS pipeline and
+        // wait for SpeechComplete; if it doesn't, there's no TTS and we advance.
+        // Scheduling immediately here used to run the heartbeat ahead of delivery
+        // and double-advance the chunk counter.
         if (!_speechStarted)
-            _ = ScheduleNextAsync();
+            ArmSpeechGrace();
     }
 
     /// <summary>The client finished playing a message.</summary>
@@ -225,9 +251,51 @@ public sealed class TCodeStoryEngine(
         if (!IsActive || IsPaused || !_awaitingCompletion)
             return;
 
+        // Only honor speech completion for a chunk whose speech actually started.
+        // A stray/duplicate/late event (speech never began for the current chunk)
+        // is ignored so it can't advance the wrong chunk.
+        if (!_speechStarted)
+            return;
+
+        CancelSpeechGrace();
         _awaitingCompletion = false;
         _awaitingSinceMs = 0;
         _ = ScheduleNextAsync();
+    }
+
+    /// <summary>
+    /// Arm the no-TTS grace timer: if no <c>SpeechStart</c> arrives within
+    /// <see cref="SpeechGraceSeconds"/>, treat the chunk as text-only and advance.
+    /// </summary>
+    private void ArmSpeechGrace()
+    {
+        CancelSpeechGrace();
+        _speechGraceCts = new CancellationTokenSource();
+        var token = _speechGraceCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(SpeechGraceSeconds), token);
+
+                // Still awaiting this chunk, no speech started, nothing already
+                // scheduled → no TTS pipeline, advance now.
+                if (IsActive && !IsPaused && _awaitingCompletion && !_speechStarted && !_nextTickScheduled)
+                    _ = ScheduleNextAsync();
+            }
+            catch (OperationCanceledException)
+            {
+                // Speech started, chunk advanced, or stopped — grace no longer needed.
+            }
+        });
+    }
+
+    private void CancelSpeechGrace()
+    {
+        _speechGraceCts?.Cancel();
+        _speechGraceCts?.Dispose();
+        _speechGraceCts = null;
     }
 
     private void ArmFallback()
@@ -443,6 +511,7 @@ public sealed class TCodeStoryEngine(
             _nextTickScheduled = false;
             _generationCompleted = false;
             _awaitingSinceMs = Environment.TickCount64;
+            CancelSpeechGrace();
             ArmFallback();
 
             await onBeforeChunkAsync();
@@ -504,6 +573,21 @@ public sealed class TCodeStoryEngine(
             ? "- You MUST end every chunk with a real question or decision point — never end a chunk with a statement or a promise like 'I'll take care of the rest' that leaves {{ user }} with nothing to respond to. If you find yourself about to stop without asking anything, ask {{ user }} a question first.\n"
             : "";
 
+        // How the story ends is the single most important rule for continuous
+        // mode: the heartbeat keeps prompting until the model itself calls
+        // "stop", so an unclear ending contract makes the story ramble on past
+        // its conclusion. Make it unmistakable, and warn near the chunk cap so
+        // the model wraps up gracefully instead of being cut off.
+        var endingRule = IsInteractive
+            ? ""
+            : "- HOW THE STORY ENDS: the ONLY way a continuous story ends is you calling tcode_story with action \"stop\" as the final tool call in your concluding reply — that stops the device and ends story mode. If you narrate an ending WITHOUT calling \"stop\", the heartbeat will keep prompting you to continue. Reaching a satisfying close means: tell the ending, then call \"stop\".\n" +
+              "- Never call tcode_story with action \"start\" while a story is already active (the banner above shows it is); use pause / resume / stop only.\n";
+
+        var chunksLeft = MaxChunks - ChunkCount;
+        var wrapUp = (!IsInteractive && chunksLeft <= 5)
+            ? $"- The story is nearing its end (about {chunksLeft} chunk(s) left of the {MaxChunks}-chunk limit). Begin wrapping up NOW: bring the scene to a close and call tcode_story with action \"stop\" in your next reply so it ends gracefully instead of being cut off.\n"
+            : "";
+
         return
             modeBanner
                 .Replace("{Chunk}", (ChunkCount + 1).ToString()) +
@@ -512,8 +596,11 @@ public sealed class TCodeStoryEngine(
             "- Vary your chunk length with the story's rhythm: quick, punchy chunks (1–2 sentences) for action, tension or surprises; longer, flowing chunks (3–5 sentences) for calm, descriptive or emotional moments. Every chunk is still one beat — never a whole chapter.\n" +
             "- Each chunk advances the plot.\n" +
             "- Match the device's rhythm to the scene: call tcode_stroke to set or shift the pattern as the mood calls for it — a steady pattern for a calm stretch, a change when the scene intensifies or softens. You can call it more than once as the story's texture evolves; let the narration drive when the motion shifts, rather than locking one pattern for a whole long passage.\n" +
+            "- Evolve the motion from the pattern currently running (see the tcode_current_motion context) — never replay a transition you've already made or re-issue values that are already running. Let each chunk's shifts continue from the last, so the movement keeps developing across the story instead of resetting to the same set.\n" +
             "- The pattern you set applies while THIS chunk is being spoken — the device starts moving as your chunk begins. Choose it for this chunk's overall mood, and shift it from chunk to chunk as the story's intensity rises and falls, so the movement always mirrors what is being said right now. Short action beats can pair with a quick pattern change; long calm stretches with one sustained, steady pattern.\n" +
+            endingRule +
             continuation +
+            wrapUp +
             interactiveStallRule +
             "- If {{ user }} says something mid-story, respond briefly in character, then continue or follow their lead.\n" +
             "- If {{ user }} asks for a break or wants to pause — 'hold on', 'let's finish this later', 'I need a break' — in any words — call tcode_story with action \"pause\"; the device stops and the story waits for them.\n" +
@@ -526,6 +613,7 @@ public sealed class TCodeStoryEngine(
         IsActive = false;
         _fallbackCts?.Cancel();
         _fallbackCts?.Dispose();
+        CancelSpeechGrace();
         _cts.Cancel();
         _cts.Dispose();
     }

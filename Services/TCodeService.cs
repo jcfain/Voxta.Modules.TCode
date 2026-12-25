@@ -551,6 +551,46 @@ public class TCodeService
     }
 
     /// <summary>
+    /// Describe the motion currently running on the device as a compact string in
+    /// the same 0-100 value space the stroke tool takes, so the model can see what
+    /// is actually moving right now and evolve from it instead of replaying a
+    /// remembered transition. Returns "disconnected" when the device is not
+    /// connected and "at rest" when nothing is moving. This is a read-only view
+    /// for context/prompting; pattern memory keeps using
+    /// <see cref="SnapshotPattern"/> directly.
+    /// </summary>
+    public string DescribeCurrentMotion()
+    {
+        if (!IsConnected())
+            return "disconnected";
+
+        var snapshot = SnapshotPattern();
+        if (snapshot.Count == 0)
+            return "at rest";
+
+        // Map FullName -> enabled channel so we can render with the real argument
+        // names (strokeRange, twistSpeed, ...) the stroke tool expects.
+        var byName = new Dictionary<string, Channel>(StringComparer.OrdinalIgnoreCase);
+        foreach (var channel in _device.ChannelsMap.Values)
+            if (channel.Enabled)
+                byName[channel.FullName] = channel;
+
+        var parts = new List<string>();
+        foreach (var (name, values) in snapshot)
+        {
+            if (!byName.TryGetValue(name, out var channel))
+                continue;
+
+            var part = $"{channel.RangeName} {values.Range}, {channel.PositionName} {values.Position}, {channel.SpeedName} {values.Speed}";
+            if (values.Phase != 0)
+                part += $", {channel.PhaseName} {values.Phase}";
+            parts.Add(part);
+        }
+
+        return parts.Count == 0 ? "at rest" : string.Join(" | ", parts);
+    }
+
+    /// <summary>
     /// The live channel map (settings applied). Used by the chat augmentation so
     /// tool schemas and argument parsing operate on the same channel instances
     /// that HandleStroke/UpdateTCode use, instead of a throwaway copy.

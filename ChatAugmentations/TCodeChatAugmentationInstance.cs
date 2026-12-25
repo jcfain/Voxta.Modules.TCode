@@ -402,6 +402,11 @@ public sealed class TCodeChatAugmentationInstance(
             ? $"TCode device ({device.Name}) is connected."
             : $"TCode device ({device.Name}) is currently DISCONNECTED.";
 
+        // Live view of the motion actually running right now, in stroke-tool value
+        // space, so the model can evolve from the real current pattern instead of
+        // replaying a transition it remembers from history.
+        var motionText = tCodeService.DescribeCurrentMotion();
+
         var states = new List<ContextDefinition>
         {
             new()
@@ -425,6 +430,14 @@ public sealed class TCodeChatAugmentationInstance(
                     "- If {{ user }} asks to stop or pause — in any words — call tcode_stop immediately, no confirmation needed.\n" +
                     "- If {{ user }} asks for a story in any words — 'tell me a story', 'story mode', 'something interactive', 'tell me a story about ...' — call tcode_story to start it. Asking for a story is consent to device movement during the story; the tool result and the story context explain the rest.\n" +
                     "- {{ user }} can also control the device directly with manual commands: tcode help, tcode stop, tcode connect [<name>], tcode disconnect, tcode devices, tcode pattern <range> <position> <speed> [phase], tcode pattern save <name>, tcode story on [interactive] [topic], tcode story pause, tcode story resume, tcode story off (they may be prefixed with / ! or #). 'tcode connect <name>' switches to another configured device and 'tcode devices' lists them; 'tcode help' shows the full command list — when the user asks for help, relay that list naturally. When one of these appears, react to it naturally in your reply."
+            },
+            new()
+            {
+                Name = "tcode_current_motion",
+                Text =
+                    $"**Current device motion (live):** {motionText}.\n" +
+                    "- This is what the device is doing right now, in stroke-tool values. Evolve from THIS — never replay a transition you've already made or re-issue values that are already running.\n" +
+                    "- If it says \"at rest\" or \"disconnected\", set a fresh pattern when the moment calls for motion; otherwise shift genuinely (speed/range/position/phase) rather than restating the same numbers."
             }
         };
 
@@ -526,7 +539,7 @@ public sealed class TCodeChatAugmentationInstance(
 
             new ChatTool(
                 TCodeConstants.StoryToolName,
-                "Start or stop story mode. Call this whenever {{ user }} asks for a story in any words ('tell me a story', 'story mode', 'something interactive', 'tell me a story about ...'). Asking for a story is {{ user }}'s consent to device movement during the story. In story mode you narrate in short chunks and call tcode_stroke once per chunk to match the scene's rhythm.",
+                "Start or stop story mode. Call this whenever {{ user }} asks for a story in any words ('tell me a story', 'story mode', 'something interactive', 'tell me a story about ...'). Asking for a story is {{ user }}'s consent to device movement during the story. In story mode you narrate in short chunks and call tcode_stroke to match the scene's rhythm — you can call it more than once as the story's texture evolves. A continuous story ends ONLY when you call this tool with action \"stop\" as the final tool call in your concluding reply.",
                 ChatToolSchema.FromArguments(
                 [
                     new FunctionArgumentDefinition
@@ -835,6 +848,11 @@ public sealed class TCodeChatAugmentationInstance(
             );
 
         tCodeService.HandleStroke(strokeArgs);
+
+        // Refresh the live-motion context so the next generation sees the
+        // end-state of this call (mid-generation pushes don't affect the running
+        // generation, which is exactly what we want for evolving forward).
+        _ = PushContextAsync();
 
         // The update loop only sends a TCode line when a channel has Speed > 0;
         // report that honestly instead of always claiming success.
