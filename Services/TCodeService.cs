@@ -218,6 +218,7 @@ public class TCodeService
             channel.Target.Bottom = channel.IsSwitch ? 0 : 5000;
             channel.Target.Speed = 0;
             channel.LastPosition = null;
+            channel.LastRange = null;
             channel.Phase = 0;
             channel.AtTop = false;
             channel.Timer = 0;
@@ -270,6 +271,7 @@ public class TCodeService
             
             var rangeString = arguments.GetValueOrDefault(channel.RangeName);
             var positionString = arguments.GetValueOrDefault(channel.PositionName);
+            var speedString = arguments.GetValueOrDefault(channel.SpeedName) ?? "0";
 
             // A missing or unparsable position no longer stops the channel: it falls
             // back to the last position this channel was given (or 50, the center, if
@@ -283,14 +285,35 @@ public class TCodeService
             if (!hasPosition)
                 position = channel.LastPosition ?? 50;
 
+            // A missing range falls back to the last range this channel was given.
+            // This lets the model change a channel's speed or phase without
+            // re-stating the range every time — the channel keeps its previous
+            // oscillation width instead of being stopped. If the channel has
+            // never been given a range, default to 50 so it still moves.
+            var hasSpeed = speedString != "0" && int.TryParse(speedString, out var speedCheck) && speedCheck > 0;
             if (!hasRange)
             {
-                // No usable range: hold the channel at its position (no oscillation).
+                if (channel.LastRange.HasValue)
+                {
+                    range = channel.LastRange.Value;
+                    hasRange = true;
+                }
+                else if (hasSpeed)
+                {
+                    // No range ever set but speed requested: use a sensible default
+                    // so the channel actually oscillates on its first invocation.
+                    range = 50;
+                    hasRange = true;
+                }
+            }
+
+            if (!hasRange)
+            {
+                // No usable range and no speed: hold the channel at its position (no oscillation).
                 StopChannel(ref channel);
                 continue;
             }
 
-            var speedString = arguments.GetValueOrDefault(channel.SpeedName) ?? "0";
             var speed = 0f;
 
             // Phase semantics: 0 = the channel runs on its OWN speed, independent
@@ -336,6 +359,12 @@ public class TCodeService
             // Remember the position so a later call that omits it keeps this channel
             // oscillating around the same center instead of snapping to the middle.
             channel.LastPosition = position;
+
+            // Remember the range so a later call that omits it (e.g. only changing
+            // speed or phase) keeps this channel oscillating with its previous
+            // width instead of being stopped.
+            if (hasRange)
+                channel.LastRange = range;
 
             _logger.LogInformation("{Name} Top: {Top}, Bottom: {Bottom}, Speed: {Speed}", 
                 channel.FullName, max, min, speed);

@@ -753,6 +753,14 @@ public sealed class TCodeChatAugmentationInstance(
         if (arguments is not { ValueKind: JsonValueKind.Object } args)
             return new ChatToolCallResult("Invalid arguments for stroke.", IsError: true);
 
+        // Log the RAW tool-call arguments so it's possible to see exactly what
+        // the model sent (e.g. whether it omitted position on secondary
+        // channels, which the tool description explicitly allows).
+        logger.LogInformation(
+            "Stroke tool called with raw arguments: {Arguments}",
+            args.GetRawText()
+        );
+
         var strokeArgs = new Dictionary<string, string>();
         var moved = new List<string>();
 
@@ -776,23 +784,49 @@ public sealed class TCodeChatAugmentationInstance(
                 continue;
             }
 
-            // Regular channels have range, position, and speed
+            // Regular channels have range, position, speed, and phase.
+            // Include the channel if ANY of these parameters is provided —
+            // the service fills in sensible defaults (last range, center
+            // position, etc.) for anything the model omits. Requiring both
+            // range AND position (as before) prevented the model from
+            // changing a channel's speed or phase without re-stating the
+            // range, which meant non-primary channels never moved.
+            bool hasAny = false;
             if (args.TryGetProperty(channel.RangeName, out var rangeProp)
-                && args.TryGetProperty(channel.PositionName, out var positionProp)
-                && int.TryParse(rangeProp.ToString(), out _)
-                && int.TryParse(positionProp.ToString(), out _))
+                && int.TryParse(rangeProp.ToString(), out _))
             {
                 strokeArgs[channel.RangeName] = rangeProp.ToString();
-                strokeArgs[channel.PositionName] = positionProp.ToString();
-                if (args.TryGetProperty(channel.SpeedName, out var speedProp)
-                    && int.TryParse(speedProp.ToString(), out _))
-                    strokeArgs[channel.SpeedName] = speedProp.ToString();
-                if (args.TryGetProperty(channel.PhaseName, out var phaseProp)
-                    && int.TryParse(phaseProp.ToString(), out _))
-                    strokeArgs[channel.PhaseName] = phaseProp.ToString();
-                moved.Add(channel.FullName);
+                hasAny = true;
             }
+            if (args.TryGetProperty(channel.PositionName, out var positionProp)
+                && int.TryParse(positionProp.ToString(), out _))
+            {
+                strokeArgs[channel.PositionName] = positionProp.ToString();
+                hasAny = true;
+            }
+            if (args.TryGetProperty(channel.SpeedName, out var speedProp)
+                && int.TryParse(speedProp.ToString(), out _))
+            {
+                strokeArgs[channel.SpeedName] = speedProp.ToString();
+                hasAny = true;
+            }
+            if (args.TryGetProperty(channel.PhaseName, out var phaseProp)
+                && int.TryParse(phaseProp.ToString(), out _))
+            {
+                strokeArgs[channel.PhaseName] = phaseProp.ToString();
+                hasAny = true;
+            }
+            if (hasAny)
+                moved.Add(channel.FullName);
         }
+
+        logger.LogInformation(
+            "Stroke parsed channel arguments: {Parsed} (channels moved: {Moved})",
+            strokeArgs.Count > 0
+                ? string.Join(", ", strokeArgs.Select(kv => $"{kv.Key}={kv.Value}"))
+                : "(none)",
+            moved.Count > 0 ? string.Join(", ", moved) : "(none)"
+        );
 
         if (strokeArgs.Count == 0)
             return new ChatToolCallResult(

@@ -252,6 +252,13 @@ namespace Voxta.Modules.TCode.Models
         /// where it last was instead of being stopped. Null until first set.
         /// </summary>
         public int? LastPosition;
+        /// <summary>
+        /// The last range percentage (0-100) successfully applied to this
+        /// channel. Used when a stroke call gives a speed but omits range, so
+        /// the channel keeps oscillating with its previous range instead of
+        /// being stopped. Null until first set.
+        /// </summary>
+        public int? LastRange;
         private string m_rangeDescription = "";
         private string m_positionDescription = "";
         private string m_speedDescription = "";

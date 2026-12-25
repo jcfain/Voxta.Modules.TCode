@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Text; 
 using System.Collections.Generic;
 using System.IO;
@@ -14,6 +15,16 @@ namespace Voxta.Modules.TCode.Helper {
     public class WsClient 
     {
         ClientWebSocket webSocket = new();
+        // Proper logging on the client end: Console.WriteLine goes nowhere
+        // useful in a Voxta module, so connection attempts, failures and state
+        // transitions go through the injected ILogger. This is what tells a
+        // wedged board (connect TIMEOUT) apart from a board that is up but not
+        // listening (REFUSED) and from a network problem (UNREACHABLE) when
+        // the device stops responding.
+        readonly ILogger? _logger;
+        ConnectState _lastState = ConnectState.Disconnected;
+        uint _sendErrorCount = 0;
+        DateTime _lastSendErrorLog = DateTime.MinValue;
 #pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
         public event EventHandler<ConnectionEventArgs> ConnectedStateChange;
 #pragma warning restore CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
@@ -23,13 +34,19 @@ namespace Voxta.Modules.TCode.Helper {
         // previous one is still in flight (a stale TCode is worthless anyway).
         readonly SemaphoreSlim _sendLock = new(1, 1);
 #pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
-        public WsClient()
+        public WsClient(ILogger? logger = null)
 #pragma warning restore CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
         {
+            _logger = logger;
             webSocket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(10);
         }
         public void ConnectionChange(ConnectState state)
         {
+            if (_lastState != state)
+            {
+                _logger?.LogInformation("WsClient: state {old} -> {new}", _lastState, state);
+                _lastState = state;
+            }
             var args = new ConnectionEventArgs
             {
                 Type = ConnectionType.WebSocket,
@@ -49,24 +66,25 @@ namespace Voxta.Modules.TCode.Helper {
             if(IsConnected())
                 return;
             ConnectionChange(ConnectState.Connecting);
-            // var uri = "";
-            // if(port == 80)
-            //     uri = $"ws://{address}/ws";
-            //  else
-            webSocket = new();
             // The fresh socket replaces the field-initialized one, so re-apply
             // the keep-alive here. Without pings, a powered-off device is never
             // detected: ReceiveAsync hangs, State stays Open, no event fires.
+            webSocket = new();
             webSocket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(10);
             var uri = $"ws://{address}:{port}/ws";
+            var sw = Stopwatch.StartNew();
+            _logger?.LogInformation("WsClient: connecting to {uri}", uri);
             try
             {
-                // using (webSocket)
-                // {
-                    // Optional: Set headers if needed
-                    // webSocket.Options.AddSubProtocol("my-protocol");
-                    await webSocket.ConnectAsync(new Uri(uri), CancellationToken.None);
-                // }
+                // Bound the handshake. With CancellationToken.None a stalled
+                // TCP connect can hang for minutes; meanwhile the state stays
+                // "Connecting" and ConnectionHandler.Connect() refuses every
+                // later attempt, so the device can never be reached again.
+                using var connectCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                await webSocket.ConnectAsync(new Uri(uri), connectCts.Token);
+
+                sw.Stop();
+                _logger?.LogInformation("WsClient: connected to {uri} in {ms} ms", uri, sw.ElapsedMilliseconds);
 
                 // Start receiving messages in a separate task
                 receiveTask = ReceiveMessages();
@@ -74,9 +92,25 @@ namespace Voxta.Modules.TCode.Helper {
                 // Send initial message
                 SendTCode("D1");
             }
+            catch (OperationCanceledException)
+            {
+                // Handshake exceeded the 10s bound: the board's TCP stack is
+                // most likely wedged (powered but not answering). This is the
+                // signature of the "network dead until power-cycle" failure.
+                sw.Stop();
+                _logger?.LogError("WsClient: connect to {uri} TIMED OUT after {ms} ms - device not answering (wedged TCP stack?)", uri, sw.ElapsedMilliseconds);
+                // The half-open socket must not linger: dispose it so the next
+                // attempt starts from a clean state.
+                try { webSocket.Dispose(); } catch { /* best effort */ }
+                ConnectionChange(ConnectState.Disconnected);
+            }
             catch (Exception ex)
             {
-                Console.WriteLine($"WsClient: Websocket connection Error: {ex.Message} {uri}");
+                sw.Stop();
+                _logger?.LogError(ex, "WsClient: connect to {uri} FAILED after {ms} ms (refused/unreachable)", uri, sw.ElapsedMilliseconds);
+                // The half-open socket must not linger: dispose it so the next
+                // attempt starts from a clean state.
+                try { webSocket.Dispose(); } catch { /* best effort */ }
                 ConnectionChange(ConnectState.Disconnected);
             }
         }
@@ -96,7 +130,7 @@ namespace Voxta.Modules.TCode.Helper {
             catch (Exception ex)
             {
                 // The socket may already be dead (e.g. device powered off); nothing to close gracefully.
-                Console.WriteLine($"WsClient: Close error: {ex.Message}");
+                _logger?.LogWarning(ex, "WsClient: close error (socket may already be dead)");
             }
         }
 
@@ -114,7 +148,15 @@ namespace Voxta.Modules.TCode.Helper {
             catch (Exception ex)
             {
                 // async void: an unhandled exception here would crash the process.
-                Console.WriteLine($"WsClient: Send error: {ex.Message}");
+                // Rate-limit: sends fire ~100/s, so log the first failure and
+                // then at most one summary line every 5 seconds.
+                _sendErrorCount++;
+                var now = DateTime.UtcNow;
+                if (now - _lastSendErrorLog >= TimeSpan.FromSeconds(5))
+                {
+                    _lastSendErrorLog = now;
+                    _logger?.LogWarning(ex, "WsClient: send failed ({count} total) - connection likely dead", _sendErrorCount);
+                }
                 // A failed send means the connection is gone; surface the state
                 // change so the chat learns the device is no longer reachable.
                 if (!IsConnected())
@@ -143,32 +185,32 @@ namespace Voxta.Modules.TCode.Helper {
                     }
 
                     string message = Encoding.UTF8.GetString(buffer, 0, result.Count);
-                    Console.WriteLine($"Received: {message}");
+                    _logger?.LogDebug("WsClient: received {message}", message);
                     builderCache.Append(message);
-                    if(message.EndsWith('\n') || (message.StartsWith('{') && message.Contains("TCode")))// TODO: add proper json parsing for websocket
+                    if(message.EndsWith('\n') || (message.StartsWith('{') && message.Contains("TCode")))
                     {
                         string response = builderCache.ToString();
                         if(response.Contains("TCode"))
                         {
-                            Console.WriteLine($"TCode connected: {response}");
+                            _logger?.LogInformation("WsClient: TCode handshake response received: {response}", response);
                             ConnectionChange(ConnectState.Connected);
                         }
                     }
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"Receive error: {ex.Message}");
+                    _logger?.LogError(ex, "WsClient: receive error - socket closed");
                     break;
                 }
             }
             ConnectionChange(ConnectState.Disconnected);
         }
 
-        static async Task SendMessage(ClientWebSocket webSocket, string message)
+        async Task SendMessage(ClientWebSocket webSocket, string message)
         {
             if (webSocket.State != WebSocketState.Open)
             {
-                Console.WriteLine("WebSocket was not open when sending the message: '{message}'", message);
+                _logger?.LogDebug("WsClient: WebSocket was not open when sending the message: '{message}'", message);
                 return;
             }
 
