@@ -117,7 +117,7 @@ public class PreferenceMemoryStore(
                         "Free-form preference notes saved by the TCode module for one user. " +
                         "Each entry is a note about what the user likes; the TCode module manages them.",
                     ModuleKey = key,
-                    ExplicitContent = false,
+                    ExplicitContent = true,
                     Creator = "TCode",
                 };
                 await uow.MemoryBooks.CreateAsync(book);

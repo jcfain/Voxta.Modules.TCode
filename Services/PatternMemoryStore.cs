@@ -115,7 +115,7 @@ public class PatternMemoryStore(
                         "Motion patterns saved by the TCode module for one character. " +
                         "Each entry is a saved pattern; the TCode module manages them.",
                     ModuleKey = key,
-                    ExplicitContent = false,
+                    ExplicitContent = true,
                     Creator = "TCode",
                 };
                 await uow.MemoryBooks.CreateAsync(book);
