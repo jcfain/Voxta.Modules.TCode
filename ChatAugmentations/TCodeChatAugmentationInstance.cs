@@ -267,7 +267,7 @@ public sealed class TCodeChatAugmentationInstance(
 
     private async Task LoadPreferencesOnceAsync()
     {
-        var userId = session.User?.Id ?? Guid.Empty;
+        var userId = AccountUserId;
         if (userId == Guid.Empty)
             return;
 
@@ -965,11 +965,24 @@ public sealed class TCodeChatAugmentationInstance(
     }
 
     /// <summary>
-    /// This chat's memory scope: the current user and the character the
-    /// patterns are saved for. Patterns live per user per character.
+    /// The account that owns this chat — the id Voxta's storage is keyed by
+    /// (IUserContexts.ForUserAsync, memory books, memory items). NOT
+    /// session.User.Id: that is the handle of the chat's user profile
+    /// (ProfileSettings), a different id space, and ForUserAsync rejects it
+    /// with "No user {id}".
+    /// </summary>
+    private Guid AccountUserId =>
+        session.Chat.UserId != Guid.Empty
+            ? session.Chat.UserId
+            : session.Auth.UserId;
+
+    /// <summary>
+    /// This chat's memory scope: the account that owns the chat and the
+    /// character the patterns are saved for. Patterns live per user per
+    /// character.
     /// </summary>
     private (Guid UserId, Guid CharacterId) MemoryScope =>
-        (session.User?.Id ?? Guid.Empty, session.MainCharacter?.Id ?? Guid.Empty);
+        (AccountUserId, session.MainCharacter?.Id ?? Guid.Empty);
 
     /// <summary>
     /// Snapshot the currently applied pattern and save it under a name, so it
@@ -1101,7 +1114,7 @@ public sealed class TCodeChatAugmentationInstance(
                 "A note is required describing the preference (e.g. \"likes twist and pitch\").",
                 IsError: true);
 
-        var userId = session.User?.Id ?? Guid.Empty;
+        var userId = AccountUserId;
         if (userId == Guid.Empty)
             return new ChatToolCallResult(
                 "Could not determine the current user, so the preference was not saved.",
@@ -1150,7 +1163,7 @@ public sealed class TCodeChatAugmentationInstance(
                 "The name of the preference to delete is required.",
                 IsError: true);
 
-        var userId = session.User?.Id ?? Guid.Empty;
+        var userId = AccountUserId;
         if (userId == Guid.Empty || !await preferenceMemory.DeleteAsync(userId, name))
             return new ChatToolCallResult(
                 $"No saved preference named \"{name}\" was found.",
