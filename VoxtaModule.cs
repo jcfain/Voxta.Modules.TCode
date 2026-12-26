@@ -44,8 +44,9 @@ public class VoxtaModule : IVoxtaModule
         // Register the TCode service
         builder.Services.AddSingleton<TCodeService>();
 
-        // Per-character saved-pattern store, backed by Voxta's memory books
-        // (only written to when the pattern-memory setting is enabled).
+        // Saved-pattern store, backed by Voxta's memory books (per user by
+        // default, or per character when the per-character option is on; only
+        // written to when the pattern-memory setting is enabled).
         builder.Services.AddSingleton<PatternMemoryStore>();
 
         // Per-user free-form preference notes, backed by Voxta's memory books

@@ -40,11 +40,22 @@ public class TCodeModuleSettings
     public int AutoReplyDelay { get; set; } = -1;
 
     /// <summary>
-    /// When true, the AI may save motion patterns the user likes (per character)
-    /// so they can be recalled in future sessions. Disabled by default: some
+    /// When true, the AI may save motion patterns the user likes and free-form
+    /// preference notes, so they can be recalled in future sessions. Patterns are
+    /// stored per user by default, or per character when
+    /// <see cref="EnablePerCharacterPatterns"/> is on. Disabled by default: some
     /// users don't want anything stored on disk.
     /// </summary>
     public bool EnablePatternMemory { get; set; }
+
+    /// <summary>
+    /// When true, saved motion patterns are stored per character (one memory
+    /// book per character). When false (the default), patterns are stored per
+    /// user in a single book shared across all characters — a pattern is a
+    /// recipe for how the user likes to be moved, so it travels with them.
+    /// Only meaningful when <see cref="EnablePatternMemory"/> is on.
+    /// </summary>
+    public bool EnablePerCharacterPatterns { get; set; }
 }
 
 /// <summary>

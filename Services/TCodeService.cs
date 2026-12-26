@@ -497,6 +497,13 @@ public class TCodeService
     public bool PatternMemoryEnabled => _settings.EnablePatternMemory;
 
     /// <summary>
+    /// Whether saved patterns are scoped per character (one book per character)
+    /// rather than per user (one shared book). Only meaningful when
+    /// <see cref="PatternMemoryEnabled"/> is true.
+    /// </summary>
+    public bool PerCharacterPatternsEnabled => _settings.EnablePerCharacterPatterns;
+
+    /// <summary>
     /// Snapshot the currently applied motion pattern as 0-100 percentages — the
     /// same values the stroke tool takes — so it can be saved and re-applied
     /// later. Channels that are stopped (centered, not moving) are skipped.

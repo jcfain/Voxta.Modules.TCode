@@ -23,6 +23,7 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
     public const string DefaultDeviceFieldName = "DefaultDevice";
     public const string AutoReplyDelayName = "AutoReplyDelay";
     public const string EnablePatternMemoryName = "EnablePatternMemory";
+    public const string EnablePerCharacterPatternsName = "EnablePerCharacterPatterns";
     public const string MaxIntervalName = "MaxInterval";
     public const string MinIntervalName = "MinInterval";
 
@@ -215,9 +216,20 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
     {
         Name = EnablePatternMemoryName,
         Label = "Remember patterns & preferences",
-        Text = "Let the AI remember what you like: motion patterns you enjoy (saved per character) and free-form preference notes (saved per user, shared across all characters), so they can be recalled in future sessions. Both are stored as entries in your Voxta memory books, so you can view, edit, or delete them like any other memory. Disabled by default: nothing is written unless this is on.",
+        Text = "Let the AI remember what you like: motion patterns you enjoy and free-form preference notes, so they can be recalled in future sessions. Both are stored as entries in your Voxta memory books, so you can view, edit, or delete them like any other memory. Disabled by default: nothing is written unless this is on.",
         DefaultValue = false,
+        // While this is on it contributes this capability, which is how the
+        // per-character option below knows to show itself.
+        Capabilities = [new FormCapability { Name = EnablePatternMemoryName }],
     };
+
+    public static readonly FormBooleanField EnablePerCharacterPatternsField = new FormBooleanField
+    {
+        Name = EnablePerCharacterPatternsName,
+        Label = "Save patterns per character",
+        Text = "By default, saved motion patterns are shared across all characters (one book per user), since a pattern is a recipe for how you like to be moved. Turn this on to keep a separate set of patterns for each character instead. Only applies when pattern memory is enabled above.",
+        DefaultValue = false,
+    }.HiddenUnless([EnablePatternMemoryName]);
 
     public static readonly FormIntField MaxIntervalField = new()
     {
@@ -283,6 +295,7 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
             DefaultDeviceName = defaultName,
             AutoReplyDelay = settings.GetRequired(AutoReplyDelayField),
             EnablePatternMemory = settings.GetRequired(EnablePatternMemoryField),
+            EnablePerCharacterPatterns = settings.GetRequired(EnablePerCharacterPatternsField),
         };
     }
 
@@ -486,6 +499,7 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
         DefaultDeviceFieldName,
         AutoReplyDelayField.Name,
         EnablePatternMemoryField.Name,
+        EnablePerCharacterPatternsField.Name,
         MaxIntervalField.Name,
         MinIntervalField.Name,
     ];
@@ -502,12 +516,18 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
 
         var fields = new List<FormField>
         {
+            FormTitleField.Create("Behavior"),
+            AutoReplyDelayField,
+            MaxIntervalField,
+            MinIntervalField,
+            EnablePatternMemoryField,
+            EnablePerCharacterPatternsField,
             FormTitleField.Create("Devices", text: "Each row is one TCode device you own. Add a row per device and set its connection and channels. The default device is activated when a chat starts; switch anytime in chat with /tcode connect <name>."),
-            DevicesField,
         };
 
         // The default-device picker only makes sense once at least one device
-        // exists (the form rejects a choices field with no options).
+        // exists (the form rejects a choices field with no options). It is added
+        // before the devices list so the active device is chosen before adding rows.
         if (devices.Count > 0)
         {
             fields.Add(new FormChoicesField
@@ -520,11 +540,7 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
             });
         }
 
-        fields.Add(FormTitleField.Create("Behavior"));
-        fields.Add(AutoReplyDelayField);
-        fields.Add(MaxIntervalField);
-        fields.Add(MinIntervalField);
-        fields.Add(EnablePatternMemoryField);
+        fields.Add(DevicesField);
 
         FormField[] fieldArray = [.. fields];
         return Task.FromResult(FormBuilder.Build(fieldArray));
