@@ -1,7 +1,9 @@
 using Microsoft.Extensions.Logging;
+using Voxta.Abstractions.Chats.Sessions;
 using Voxta.Abstractions.Registration;
 using Voxta.Abstractions.Services;
 using Voxta.Abstractions.Services.ChatAugmentations;
+using Voxta.Abstractions.Services.TextGen;
 using Voxta.Model.Shared;
 using Voxta.Modules.TCode.ChatAugmentations;
 using Voxta.Modules.TCode.Configuration;
@@ -78,22 +80,75 @@ public class TCodeChatAugmentationsService(
                 // Don't include in catch-all (user must explicitly enable)
                 IncludeInCatchAll = false,
 
-                // Create the augmentation instance when activated
+                // Create the augmentation instance when activated. Which path
+                // is created depends on the chat's text-generation service:
+                // native tool calling when the model supports it, the
+                // action-inference fallback otherwise. The two invocation modes
+                // are mutually exclusive by design, so exactly one instance is
+                // created per chat and they never run together.
                 ActivateAsync = (session, _) =>
                 {
-                    logger.LogInformation("Activating TCode augmentation for session {SessionId}", session.SessionId);
-                    
-                    return Task.FromResult<IChatAugmentationServiceInstanceBase?>(
-                        new TCodeChatAugmentationInstance(
+                    IChatAugmentationServiceInstanceBase instance;
+
+                    if (SupportsToolCalling(session, logger))
+                    {
+                        logger.LogInformation(
+                            "Activating TCode tool-calling augmentation for session {SessionId}",
+                            session.SessionId
+                        );
+                        instance = new TCodeChatAugmentationInstance(
                             session,
                             tCodeService,
                             patternMemory,
                             preferenceMemory,
                             loggerFactory.CreateLogger<TCodeChatAugmentationInstance>()
-                        )
-                    );
+                        );
+                    }
+                    else
+                    {
+                        logger.LogInformation(
+                            "Activating TCode action-inference fallback for session {SessionId} (model does not support tool calling)",
+                            session.SessionId
+                        );
+                        instance = new TCodeActionInferenceAugmentation(
+                            session,
+                            tCodeService,
+                            loggerFactory.CreateLogger<TCodeActionInferenceAugmentation>()
+                        );
+                    }
+
+                    return Task.FromResult<IChatAugmentationServiceInstanceBase?>(instance);
                 },
             },
         ]);
+    }
+
+    /// <summary>
+    /// Decide whether this chat's text-generation service can do native tool
+    /// calling. This is the same capability the model interface's tool-calling
+    /// toggle controls: on means the tool path, off means the action-inference
+    /// fallback. If the service cannot be inspected for any reason, default to
+    /// the tool path (the modern default) so behaviour is unchanged from before
+    /// the fallback existed.
+    /// </summary>
+    private static bool SupportsToolCalling(
+        IChatSessionChatAugmentationApi session,
+        ILogger logger
+    )
+    {
+        try
+        {
+            var textGen = session.GetService<ITextGenService>();
+            return textGen?.SupportsToolCalling ?? true;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Could not determine tool-calling support for session {SessionId}; defaulting to the tool path.",
+                session.SessionId
+            );
+            return true;
+        }
     }
 }

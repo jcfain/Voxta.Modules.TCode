@@ -8,6 +8,7 @@ using Voxta.Abstractions.Services.Agents;
 using Voxta.Abstractions.Services.ChatAugmentations;
 using Voxta.Model.Shared;
 using Voxta.Model.WebsocketMessages.ClientMessages;
+using Voxta.Modules.TCode.Helper;
 using Voxta.Modules.TCode.Models;
 using Voxta.Modules.TCode.Services;
 
@@ -784,64 +785,18 @@ public sealed class TCodeChatAugmentationInstance(
             args.GetRawText()
         );
 
-        var strokeArgs = new Dictionary<string, string>();
-        var moved = new List<string>();
-
-        // Use the LIVE channel map (settings applied) so parsing and the tool
-        // schema agree with what HandleStroke/UpdateTCode actually use.
-        foreach (var channelKV in tCodeService.GetChannels())
-        {
-            var channel = channelKV.Value;
-            if (!channel.Enabled)
-                continue;
-
-            // Switch channels only have position
-            if (channel.IsSwitch)
-            {
-                if (args.TryGetProperty(channel.PositionName, out var switchPosProp)
-                    && int.TryParse(switchPosProp.ToString(), out _))
-                {
-                    strokeArgs[channel.PositionName] = switchPosProp.ToString();
-                    moved.Add(channel.FullName);
-                }
-                continue;
-            }
-
-            // Regular channels have range, position, speed, and phase.
-            // Include the channel if ANY of these parameters is provided —
-            // the service fills in sensible defaults (last range, center
-            // position, etc.) for anything the model omits. Requiring both
-            // range AND position (as before) prevented the model from
-            // changing a channel's speed or phase without re-stating the
-            // range, which meant non-primary channels never moved.
-            bool hasAny = false;
-            if (args.TryGetProperty(channel.RangeName, out var rangeProp)
-                && int.TryParse(rangeProp.ToString(), out _))
-            {
-                strokeArgs[channel.RangeName] = rangeProp.ToString();
-                hasAny = true;
-            }
-            if (args.TryGetProperty(channel.PositionName, out var positionProp)
-                && int.TryParse(positionProp.ToString(), out _))
-            {
-                strokeArgs[channel.PositionName] = positionProp.ToString();
-                hasAny = true;
-            }
-            if (args.TryGetProperty(channel.SpeedName, out var speedProp)
-                && int.TryParse(speedProp.ToString(), out _))
-            {
-                strokeArgs[channel.SpeedName] = speedProp.ToString();
-                hasAny = true;
-            }
-            if (args.TryGetProperty(channel.PhaseName, out var phaseProp)
-                && int.TryParse(phaseProp.ToString(), out _))
-            {
-                strokeArgs[channel.PhaseName] = phaseProp.ToString();
-                hasAny = true;
-            }
-            if (hasAny)
-                moved.Add(channel.FullName);
-        }
+        // Parse the channel arguments with the shared parser so the tool path
+        // and the action-inference fallback apply the exact same rule for which
+        // channels move. The getter reads this tool's JSON carrier; the live
+        // channel map (settings applied) keeps parsing and the tool schema in
+        // agreement with what HandleStroke/UpdateTCode actually use.
+        var strokeArgs = TCodeStrokeArguments.ParseStrokeArguments(
+            tCodeService,
+            name => args.TryGetProperty(name, out var prop) && int.TryParse(prop.ToString(), out _)
+                ? prop.ToString()
+                : null,
+            out var moved
+        );
 
         logger.LogInformation(
             "Stroke parsed channel arguments: {Parsed} (channels moved: {Moved})",
@@ -1331,78 +1286,13 @@ public sealed class TCodeChatAugmentationInstance(
 
     /// <summary>
     /// Build the stroke tool's argument schema dynamically from the selected device's channels.
-    /// Emits Range/Position/Speed for non-switch channels and Position only for switch channels,
+    /// Delegates to <see cref="TCodeChannelSchema"/> — the single source of truth shared with the
+    /// action-inference fallback — so the two invocation paths can never drift apart. Emits
+    /// Range/Position/Speed/Phase for non-switch channels and Position only for switch channels,
     /// using the exact same key names that <see cref="TCodeService.HandleStroke"/> looks up.
     /// </summary>
     private FunctionArgumentDefinition[] BuildChannelArguments()
-    {
-        var arguments = new List<FunctionArgumentDefinition>();
-
-        try
-        {
-            // Use the LIVE channel map so the schema matches the settings that
-            // HandleStroke/UpdateTCode actually apply (a throwaway Device copy
-            // would default every channel to Enabled and offer phantom channels).
-            foreach (var channelKV in tCodeService.GetChannels())
-            {
-                var channel = channelKV.Value;
-                if (!channel.Enabled)
-                    continue;
-
-                // Switch channels only have position
-                if (channel.IsSwitch)
-                {
-                    arguments.Add(new FunctionArgumentDefinition
-                    {
-                        Name = channel.PositionName,
-                        Description = $"{channel.PositionDescription} (0-100).",
-                        Type = FunctionArgumentType.Integer,
-                        Required = false,
-                    });
-                    continue;
-                }
-
-                // Regular channels have range, position, and speed
-                arguments.Add(new FunctionArgumentDefinition
-                {
-                    Name = channel.RangeName,
-                    Description = $"{channel.RangeDescription} (0-100).",
-                    Type = FunctionArgumentType.Integer,
-                    Required = false,
-                });
-
-                arguments.Add(new FunctionArgumentDefinition
-                {
-                    Name = channel.PositionName,
-                    Description = $"{channel.PositionDescription} (0-100). Optional: omit it to keep oscillating around the channel's last position (or the center, 50, if it has never moved).",
-                    Type = FunctionArgumentType.Integer,
-                    Required = false,
-                });
-
-                arguments.Add(new FunctionArgumentDefinition
-                {
-                    Name = channel.SpeedName,
-                    Description = $"{channel.SpeedDescription} (0-100).",
-                    Type = FunctionArgumentType.Integer,
-                    Required = false,
-                });
-
-                arguments.Add(new FunctionArgumentDefinition
-                {
-                    Name = channel.PhaseName,
-                    Description = $"{channel.PhaseDescription} (0-100).",
-                    Type = FunctionArgumentType.Integer,
-                    Required = false,
-                });
-            }
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Could not build dynamic channel arguments; using empty schema.");
-        }
-
-        return [.. arguments];
-    }
+        => TCodeChannelSchema.BuildChannelArguments(tCodeService, logger);
 
     /// <summary>
     /// Manual user commands. The user can type commands like "/tcode stop" directly
