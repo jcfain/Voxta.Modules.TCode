@@ -84,7 +84,8 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
             {
                 Name = DeviceNameFieldName,
                 Label = "Device name",
-                Text = "A unique name for this device. The in-chat /tcode connect <name> command uses it.",
+                Text = "A unique name for this device. Used by the in-chat connect command.",
+                Help = "A unique name for this device. The in-chat `/tcode connect <name>` command uses it.",
                 DefaultValue = "My device",
             },
             new FormChoicesField
@@ -190,7 +191,8 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
     {
         Name = DevicesFieldName,
         Label = "Devices",
-        Text = "Your TCode devices. Add a row for each device you own, set its connection, and enable/configure the channels it has. Choose the default below, or switch in chat with /tcode connect <name>.",
+        Text = "Your TCode devices. Add a row for each device you own.",
+        Help = "Your TCode devices. Add a row for each device you own, set its connection, and enable/configure the channels it has. Choose the default above, or switch in chat with `/tcode connect <name>`.",
         FieldTemplate = BuildDeviceFieldTemplate(),
         ButtonLabel = "Add device",
         AllowAddRemove = true,
@@ -216,7 +218,8 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
     {
         Name = EnablePatternMemoryName,
         Label = "Remember patterns & preferences",
-        Text = "Let the AI remember what you like: motion patterns you enjoy and free-form preference notes, so they can be recalled in future sessions. Both are stored as entries in your Voxta memory books, so you can view, edit, or delete them like any other memory. Disabled by default: nothing is written unless this is on.",
+        Text = "Let the AI remember what you like: motion patterns you enjoy and free-form preference notes.",
+        Help = "Let the AI remember what you like: motion patterns you enjoy and free-form preference notes, so they can be recalled in future sessions. Both are stored as entries in your Voxta memory books, so you can view, edit, or delete them like any other memory. Disabled by default: nothing is written unless this is on.",
         DefaultValue = false,
         // While this is on it contributes this capability, which is how the
         // per-character option below knows to show itself.
@@ -227,7 +230,8 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
     {
         Name = EnablePerCharacterPatternsName,
         Label = "Save patterns per character",
-        Text = "By default, saved motion patterns are shared across all characters (one book per user), since a pattern is a recipe for how you like to be moved. Turn this on to keep a separate set of patterns for each character instead. Only applies when pattern memory is enabled above.",
+        Text = "Keep a separate set of motion patterns for each character.",
+        Help = "By default, saved motion patterns are shared across all characters (one book per user), since a pattern is a recipe for how you like to be moved. Turn this on to keep a separate set of patterns for each character instead. Only applies when pattern memory is enabled above.",
         DefaultValue = false,
     }.HiddenUnless([EnablePatternMemoryName]);
 
@@ -522,7 +526,7 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
             MinIntervalField,
             EnablePatternMemoryField,
             EnablePerCharacterPatternsField,
-            FormTitleField.Create("Devices", text: "Each row is one TCode device you own. Add a row per device and set its connection and channels. The default device is activated when a chat starts; switch anytime in chat with /tcode connect <name>."),
+            FormTitleField.Create("Devices", text: "Each row is one TCode device you own. Add a row per device and set its connection and channels. The default device is activated when a chat starts; switch anytime in chat with `/tcode connect <name>`."),
         };
 
         // The default-device picker only makes sense once at least one device
@@ -534,7 +538,8 @@ public class ModuleConfigurationProvider : ModuleConfigurationProviderBase, IMod
             {
                 Name = DefaultDeviceFieldName,
                 Label = "Default device",
-                Text = "The device this module activates when a chat starts. You can still switch mid-chat with /tcode connect <name>.",
+                Text = "The device activated when a chat starts.",
+                Help = "The device this module activates when a chat starts. You can still switch mid-chat with `/tcode connect <name>`.",
                 Choices = devices.Select(d => new FormChoice(d.Name)).ToArray(),
                 DefaultValue = ResolveDefaultName(settings, devices),
             });
