@@ -1,0 +1,16 @@
+# Development build: packs the module on every push to the development branch, so changes can be
+# tested (download the modules artifact from the run, install the .zip in Voxta) without touching
+# any release. Releases only ever come from tags, via release.yml.
+name: dev build
+
+on:
+  push:
+    branches: [development]
+
+permissions: {}
+
+jobs:
+  build:
+    uses: voxta-ai/voxta-module-actions/.github/workflows/build.yml@v1
+    permissions:
+      contents: read
