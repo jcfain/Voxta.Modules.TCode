@@ -1,4 +1,4 @@
-# Voxta.TCode Module
+# Voxta.Modules.TCode
 
 A Voxta module for controlling TCode compatible devices for physical interaction via Serial, UDP, or WebSocket connections.
 
@@ -23,20 +23,28 @@ This module ports the original Voxta.TCode Provider App to a Voxta Module archit
 dotnet build
 ```
 
-2. In Voxta, go to **Add Modules** → **Add Custom Module**
-3. Add the project folder or build output as a dev folder
-4. Click **Apply**
+2. In Voxta, go to **Settings** → **AI Setup** → **Module Sources**
+3. **Add source**, browse to the project folder, and **Add**
+4. Voxta opens **Local Development Modules** — click **Install now**
 
-The module will appear in Add Modules with a "Dev" badge.
+The module appears in **Add Modules** with a "Dev" badge. After a change, build again with Voxta
+running and click **Apply** — no restart needed.
 
-### From Published Package
+### From a GitHub Release
+
+Add `jcfain/Voxta.Modules.TCode` under **Settings** → **AI Setup** → **Module Sources**. Its
+modules show in **Add Modules** with a Download tag, and Voxta offers the newest release whose Voxta
+range fits your version, with a build for your machine. (GitHub sources come from the GitHub module,
+which Voxta Lite does not have.)
+
+### From a Package File
 
 1. Publish the module:
 ```bash
 dotnet publish -c Release -p:VoxtaModulePack=dist
 ```
 
-2. Install the generated `.zip` file through Voxta's module installer
+2. Install the generated `.zip` (or the built `.dll`) through Voxta's module installer
 
 ## Configuration
 
@@ -135,33 +143,38 @@ module settings.
 ```
 Voxta.Modules.TCode/
 ├── VoxtaModule.cs                 # Module entry point
+├── TCodeConstants.cs              # Service, tool and augmentation names
 ├── module.json                    # Module metadata
+├── global.json                    # Pinned .NET SDK
+├── Directory.Build.props          # Deterministic, locked-restore build settings
+├── packages.lock.json             # Locked NuGet packages
+├── .github/workflows/             # build, dev build, release, edit release, bump voxta
 ├── Configuration/
 │   └── ModuleConfigurationProvider.cs
+├── ChatAugmentations/
+│   ├── TCodeChatAugmentationInstance.cs
+│   ├── TCodeActionInferenceAugmentation.cs
+│   └── TCodeStoryEngine.cs
 ├── Services/
-│   ├── TCodeService.cs           # Core device control logic
-│   └── TCodeChatAugmentationsService.cs
+│   ├── TCodeService.cs            # Core device control logic
+│   ├── TCodeChatAugmentationsService.cs
+│   ├── PatternMemoryStore.cs
+│   └── PreferenceMemoryStore.cs
 ├── Models/
 │   ├── Channel.cs
 │   ├── Device.cs
 │   ├── ChannelTarget.cs
+│   ├── SavedPattern.cs
+│   ├── SavedPreference.cs
 │   ├── MathExtension.cs
 │   └── TCodeModuleSettings.cs
 └── Helper/
     ├── ConnectionHandler.cs
     ├── WSClient.cs
+    ├── TCodeChannelSchema.cs
+    ├── TCodeStrokeArguments.cs
     └── Util.cs
 ```
-
-### Key Differences from Provider App
-
-| Provider App | Module |
-|-------------|--------|
-| Separate executable | Runs inside Voxta Server |
-| WebSocket connection | Direct in-process access |
-| `IRemoteChatSession` | Service injection |
-| `appsettings.json` | Module settings system |
-| `ProviderBase` class | `IVoxtaModule` interface |
 
 ## Development
 
@@ -174,27 +187,41 @@ dotnet build
 ### Testing
 
 1. Build with Voxta running
-2. Use "Apply" in the Custom Modules page to reload
+2. Click **Apply** on the module's source page to reload
 3. No restart required - changes take effect immediately
 
+Pushes to the `development` branch also run the **dev build** workflow, which uploads the packed
+module as a downloadable artifact (**Actions** → the run → **Artifacts**) for testing without
+cutting a release.
+
 ### Publishing
+
+The repository publishes through GitHub releases (see
+[Publishing a module](https://doc.voxta.ai/docs/developers/modules/publishing)):
+
+1. Bump `version` in `module.json`, commit.
+2. `git tag v0.0.1 && git push --tags` — the tag must match `module.json`.
+3. The **release** workflow packs the module, attests the zip, and creates the GitHub release with
+   `Voxta.Modules.TCode-<version>-any.zip` and `voxta-module.json`.
+
+To pack locally without releasing:
 
 ```bash
 dotnet publish -c Release -p:VoxtaModulePack=dist
 ```
 
-This creates a distributable package in the `dist` folder.
+This writes the installable `.zip` and `voxta-module.json` to `dist/`.
 
 ## Requirements
 
-- Voxta Full (for custom modules)
+- Voxta Full (GitHub module sources come from the GitHub module, which Lite does not have)
 - Administrator privileges (for installation)
-- .NET 10.0 or later
+- .NET 11 SDK (11.0.100 or later, per `global.json`)
 - Voxta SDK Modules 1.13.0 or later
 
 ## License
 
-[Your License Here]
+This module is released under the GNU General Public License v3.0 — see [LICENSE](LICENSE).
 
 ## Credits
 
